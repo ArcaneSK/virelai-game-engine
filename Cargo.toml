@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/virelai_core",
+    "crates/virelai_render",
+    "crates/virelai_input",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/YOUR_USERNAME/virelai"
+
+[workspace.dependencies]
+virelai_core = { path = "crates/virelai_core" }
+virelai_render = { path = "crates/virelai_render" }
+virelai_input = { path = "crates/virelai_input" }
+log = "0.4"
+env_logger = "0.11"
+pollster = "0.4"
+pretty_assertions = "1"
+
+[package]
+name = "virelai"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core = { workspace = true }
+virelai_render = { workspace = true }
+virelai_input = { workspace = true }
+winit = "0.30"
+pollster.workspace = true
+log.workspace = true
+env_logger.workspace = true

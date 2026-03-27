@@ -1,0 +1,10 @@
+[package]
+name = "virelai_core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "virelai_input"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+winit = "0.30"
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
