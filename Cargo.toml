@@ -4,6 +4,7 @@ members = [
     "crates/virelai_core",
     "crates/virelai_render",
     "crates/virelai_input",
+    "crates/virelai_anim",
 ]
 
 [workspace.package]
@@ -16,10 +17,13 @@ repository = "https://github.com/YOUR_USERNAME/virelai"
 virelai_core = { path = "crates/virelai_core" }
 virelai_render = { path = "crates/virelai_render" }
 virelai_input = { path = "crates/virelai_input" }
+virelai_anim = { path = "crates/virelai_anim" }
 log = "0.4"
 env_logger = "0.11"
 pollster = "0.4"
 pretty_assertions = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+bytemuck = { version = "1", features = ["derive"] }
 
 [package]
 name = "virelai"
@@ -30,6 +34,7 @@ edition.workspace = true
 virelai_core = { workspace = true }
 virelai_render = { workspace = true }
 virelai_input = { workspace = true }
+virelai_anim = { workspace = true }
 winit = "0.30"
 pollster.workspace = true
 log.workspace = true

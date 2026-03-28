@@ -1,0 +1,11 @@
+[package]
+name = "virelai_anim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

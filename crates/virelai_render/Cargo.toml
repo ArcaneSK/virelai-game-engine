@@ -8,6 +8,8 @@ virelai_core.workspace = true
 wgpu = "23"
 winit = "0.30"
 log.workspace = true
+image.workspace = true
+bytemuck.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true
