@@ -5,24 +5,28 @@ use std::time::Instant;
 use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
 use virelai_anim::state_machine::AnimationStateMachine;
+use virelai_audio::engine::AudioEngine;
 use virelai_core::events::{EngineEvent, EventBus, EventPriority, EventResult};
 use virelai_core::{Color, Rect, Vector2};
 use virelai_input::input_state::{InputState, KeyCode, MouseButton};
 use virelai_render::camera::Camera2D;
 use virelai_render::renderer::Renderer;
 use virelai_render::sprite::DrawCommand;
-use virelai_render::walkbehind::WalkbehindRegion;
 use virelai_render::window::{self, WindowConfig};
+use virelai_scene::hotspot::{Hotspot, HotspotMap};
+use virelai_scene::path_follower::PathFollower;
+use virelai_scene::polygon::Polygon;
+use virelai_scene::scene_manager::SceneManager;
+use virelai_scene::walkgrid::WalkGrid;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
 
-const WORLD_WIDTH: f32 = 2560.0;
-const WORLD_HEIGHT: f32 = 720.0;
 const PLAYER_SPEED: f32 = 200.0;
 const SPRITE_SIZE: f32 = 64.0;
+const WALK_GRID_CELL_SIZE: f32 = 8.0;
 
 // ── Texture helpers ──────────────────────────────────────────────────────────
 
@@ -38,38 +42,15 @@ fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Ve
     data
 }
 
-fn make_striped_texture(width: u32, height: u32, r: u8, g: u8, b: u8, stripe_w: u32) -> Vec<u8> {
-    let mut data = Vec::with_capacity((width * height * 4) as usize);
-    for _y in 0..height {
-        for x in 0..width {
-            let stripe = (x / stripe_w) % 2;
-            let (cr, cg, cb) = if stripe == 0 {
-                (r, g, b)
-            } else {
-                (
-                    r.saturating_add(40),
-                    g.saturating_add(40),
-                    b.saturating_add(40),
-                )
-            };
-            data.push(cr);
-            data.push(cg);
-            data.push(cb);
-            data.push(255);
-        }
-    }
-    data
-}
-
-/// 256×64 texture: 4 colored 64×64 squares representing walk-cycle frames.
+/// 256x64 texture: 4 colored 64x64 squares representing walk-cycle frames.
 fn make_sprite_sheet_texture() -> Vec<u8> {
     let width: u32 = 256;
     let height: u32 = 64;
     let frame_colors: [(u8, u8, u8); 4] = [
-        (220, 80, 80),   // red-ish
-        (80, 220, 80),   // green-ish
-        (80, 80, 220),   // blue-ish
-        (220, 200, 80),  // yellow-ish
+        (220, 80, 80),  // red-ish
+        (80, 220, 80),  // green-ish
+        (80, 80, 220),  // blue-ish
+        (220, 200, 80), // yellow-ish
     ];
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for _y in 0..height {
@@ -96,6 +77,16 @@ struct App {
     event_bus: EventBus,
     should_quit: bool,
 
+    // Scene
+    scene_manager: SceneManager,
+    #[allow(dead_code)] // Will be used when rooms have music
+    audio_engine: Option<AudioEngine>,
+
+    // Room runtime data
+    walk_grid: Option<WalkGrid>,
+    hotspot_map: Option<HotspotMap>,
+    path_follower: Option<PathFollower>,
+
     // Player state
     player_pos: Vector2,
 
@@ -104,14 +95,8 @@ struct App {
     sprite_sheet: SpriteSheet,
 
     // Texture indices (set after renderer init)
-    bg_far_tex: usize,
-    bg_mid_tex: usize,
-    bg_main_tex: usize,
+    bg_tex: usize,
     sprite_tex: usize,
-    walkbehind_tex: usize,
-
-    // Walkbehind region
-    walkbehind: WalkbehindRegion,
 
     // Timing
     last_time: Instant,
@@ -133,12 +118,40 @@ impl App {
             EventResult::Continue
         });
 
-        // Sprite sheet: 256×64 texture, 4 cells of 64×64
+        // Load rooms
+        let mut scene_manager = SceneManager::new();
+        scene_manager
+            .load_room_from_file(std::path::Path::new("test_rooms/tavern.ron"))
+            .expect("Failed to load tavern.ron");
+        scene_manager
+            .load_room_from_file(std::path::Path::new("test_rooms/street.ron"))
+            .expect("Failed to load street.ron");
+        scene_manager.set_current_room("tavern");
+
+        log::info!(
+            "Loaded {} rooms, starting in '{}'",
+            scene_manager.room_count(),
+            scene_manager.current_room_id().unwrap_or("none"),
+        );
+
+        // Audio engine (may fail gracefully)
+        let audio_engine = match AudioEngine::new() {
+            Ok(ae) => Some(ae),
+            Err(e) => {
+                log::warn!("Audio init failed: {e}");
+                None
+            }
+        };
+
+        // Sprite sheet: 256x64 texture, 4 cells of 64x64
         let sprite_sheet = SpriteSheet::from_grid(256, 64, 64, 64);
 
         // Idle animation: single frame (frame 0), loops
         let idle_anim = Animation::new(
-            vec![AnimFrame { frame_index: 0, duration: 1.0 }],
+            vec![AnimFrame {
+                frame_index: 0,
+                duration: 1.0,
+            }],
             true,
         );
 
@@ -157,76 +170,165 @@ impl App {
         anim_state.add_state("idle", idle_anim);
         anim_state.add_state("walk", walk_anim);
 
-        // Walkbehind region: a tree/pillar in the lower-center of the world.
-        // baseline_y = 400 means sprites with foot_y >= 400 draw IN FRONT of it.
-        let walkbehind = WalkbehindRegion::new(
-            Rect::new(1100.0, 200.0, 200.0, 300.0),
-            400.0,
-        );
-
-        // Player starts in the middle of the world.
-        let player_pos = Vector2::new(WORLD_WIDTH / 2.0, WORLD_HEIGHT / 2.0);
+        // Player starts in the middle of the tavern floor walk area
+        let player_pos = Vector2::new(640.0, 500.0);
 
         Self {
             config: WindowConfig::default(),
             window: None,
             renderer: None,
-            camera: Camera2D::new(1280.0, 720.0), // default; resized on window creation
+            camera: Camera2D::new(1280.0, 720.0),
             input: InputState::new(),
             event_bus,
             should_quit: false,
+            scene_manager,
+            audio_engine,
+            walk_grid: None,
+            hotspot_map: None,
+            path_follower: None,
             player_pos,
             anim_state,
             sprite_sheet,
-            bg_far_tex: 0,
-            bg_mid_tex: 0,
-            bg_main_tex: 0,
+            bg_tex: 0,
             sprite_tex: 0,
-            walkbehind_tex: 0,
-            walkbehind,
             last_time: Instant::now(),
         }
     }
 
-    /// Upload all procedural textures to the GPU.
-    /// Must be called after the renderer is initialized.
-    fn create_test_textures(&mut self) {
-        let renderer = match &mut self.renderer {
+    /// Set up runtime data for the current room: WalkGrid, HotspotMap, bg texture.
+    fn setup_room(&mut self) {
+        let room = match self.scene_manager.current_room() {
             Some(r) => r,
             None => return,
         };
 
-        // Far background: dark blue sky
-        let far_data = make_solid_texture(256, 256, 20, 30, 80, 255);
-        self.bg_far_tex = renderer
-            .create_texture_rgba(&far_data, 256, 256)
-            .expect("Failed to create far bg texture");
+        // Build WalkGrid from the first walk area polygon
+        if let Some(wa) = room.walk_areas.first() {
+            let polygon = Polygon::from_tuples(&wa.polygon);
+            self.walk_grid = Some(WalkGrid::from_polygon(&polygon, WALK_GRID_CELL_SIZE));
+            log::info!("WalkGrid built from walk area '{}'", wa.id);
+        } else {
+            self.walk_grid = None;
+        }
 
-        // Mid background: purple hills, striped
-        let mid_data = make_striped_texture(256, 256, 80, 40, 100, 32);
-        self.bg_mid_tex = renderer
-            .create_texture_rgba(&mid_data, 256, 256)
-            .expect("Failed to create mid bg texture");
+        // Build HotspotMap from room hotspot definitions
+        let hotspots: Vec<Hotspot> = room
+            .hotspots
+            .iter()
+            .map(|hd| Hotspot {
+                id: hd.id.clone(),
+                name: hd.name.clone(),
+                region: Rect::new(hd.region.0, hd.region.1, hd.region.2, hd.region.3),
+                walk_to: hd.walk_to.map(|(x, y)| Vector2::new(x, y)),
+                actions: hd.actions.clone(),
+            })
+            .collect();
+        log::info!("HotspotMap built with {} hotspots", hotspots.len());
+        self.hotspot_map = Some(HotspotMap::new(hotspots));
 
-        // Main background: green ground, striped
-        let main_data = make_striped_texture(256, 256, 30, 100, 40, 16);
-        self.bg_main_tex = renderer
-            .create_texture_rgba(&main_data, 256, 256)
-            .expect("Failed to create main bg texture");
+        // Clear any active path
+        self.path_follower = None;
 
-        // Sprite sheet: 4 colored squares
+        // Create background texture from room's background_color
+        let (cr, cg, cb, ca) = room.background_color;
+        let bg_data = make_solid_texture(
+            64,
+            64,
+            (cr * 255.0) as u8,
+            (cg * 255.0) as u8,
+            (cb * 255.0) as u8,
+            (ca * 255.0) as u8,
+        );
+
+        if let Some(renderer) = &mut self.renderer {
+            // Set clear color
+            renderer.set_clear_color(Color::new(cr, cg, cb, ca));
+
+            // Create bg texture
+            self.bg_tex = renderer
+                .create_texture_rgba(&bg_data, 64, 64)
+                .expect("Failed to create bg texture");
+        }
+
+        log::info!(
+            "Room '{}' set up (bg color: ({:.2},{:.2},{:.2},{:.2}))",
+            room.id,
+            cr,
+            cg,
+            cb,
+            ca,
+        );
+    }
+
+    /// Transition to a different room. Clears textures, rebuilds everything.
+    fn transition_to_room(&mut self, target_room_id: &str, exit_id: &str) {
+        log::info!(
+            "Transitioning to room '{}' via exit '{}'",
+            target_room_id,
+            exit_id
+        );
+
+        // Clear GPU textures
+        if let Some(renderer) = &mut self.renderer {
+            renderer.clear_textures();
+        }
+
+        // Switch room in scene manager
+        if !self.scene_manager.set_current_room(target_room_id) {
+            log::error!("Target room '{}' not found!", target_room_id);
+            return;
+        }
+
+        // Re-create sprite texture (was cleared)
         let sheet_data = make_sprite_sheet_texture();
-        self.sprite_tex = renderer
-            .create_texture_rgba(&sheet_data, 256, 64)
-            .expect("Failed to create sprite texture");
+        if let Some(renderer) = &mut self.renderer {
+            self.sprite_tex = renderer
+                .create_texture_rgba(&sheet_data, 256, 64)
+                .expect("Failed to re-create sprite texture");
+        }
 
-        // Walkbehind mask: semi-transparent brownish pillar
-        let wb_data = make_solid_texture(200, 300, 120, 80, 40, 200);
-        self.walkbehind_tex = renderer
-            .create_texture_rgba(&wb_data, 200, 300)
-            .expect("Failed to create walkbehind texture");
+        // Set up the new room (builds walk grid, hotspot map, bg texture)
+        self.setup_room();
 
-        log::info!("Test textures created");
+        // Reposition player near the opposite exit in the new room
+        if let Some(room) = self.scene_manager.current_room() {
+            // Find an exit in the new room that leads back to where we came from
+            // and place the player near it
+            let mut placed = false;
+            for exit in &room.exits {
+                // The opposite exit leads back to the room we just left
+                // Position player just inside the walk area near that exit
+                if exit.id != exit_id {
+                    let (ex, ey, ew, eh) = exit.region;
+                    // Place player center near the exit but offset inward
+                    let px = if ex < 100.0 {
+                        ex + ew + 40.0
+                    } else {
+                        ex - 40.0 - SPRITE_SIZE
+                    };
+                    let py = ey + eh / 2.0 - SPRITE_SIZE / 2.0;
+                    self.player_pos = Vector2::new(px, py);
+                    placed = true;
+                    break;
+                }
+            }
+            if !placed {
+                // Fallback: center of first walk area
+                if let Some(wa) = room.walk_areas.first() {
+                    let bb = Polygon::from_tuples(&wa.polygon).bounding_box();
+                    self.player_pos = Vector2::new(
+                        bb.x + bb.width / 2.0 - SPRITE_SIZE / 2.0,
+                        bb.y + bb.height / 2.0 - SPRITE_SIZE / 2.0,
+                    );
+                }
+            }
+        }
+
+        log::info!(
+            "Player placed at ({:.0}, {:.0})",
+            self.player_pos.x,
+            self.player_pos.y
+        );
     }
 }
 
@@ -236,8 +338,8 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let win = window::create_window(event_loop, &self.config)
-            .expect("Failed to create window");
+        let win =
+            window::create_window(event_loop, &self.config).expect("Failed to create window");
         let win = Arc::new(win);
 
         // Sync camera viewport to actual window size
@@ -253,9 +355,18 @@ impl ApplicationHandler for App {
         .expect("Failed to create renderer");
         self.renderer = Some(renderer);
 
-        self.create_test_textures();
-        self.last_time = Instant::now();
+        // Create sprite texture
+        let sheet_data = make_sprite_sheet_texture();
+        if let Some(renderer) = &mut self.renderer {
+            self.sprite_tex = renderer
+                .create_texture_rgba(&sheet_data, 256, 64)
+                .expect("Failed to create sprite texture");
+        }
 
+        // Set up the initial room
+        self.setup_room();
+
+        self.last_time = Instant::now();
         log::info!("Window and renderer initialized");
     }
 
@@ -288,10 +399,8 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                self.input.set_mouse_position(Vector2::new(
-                    position.x as f32,
-                    position.y as f32,
-                ));
+                self.input
+                    .set_mouse_position(Vector2::new(position.x as f32, position.y as f32));
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
@@ -319,99 +428,140 @@ impl ApplicationHandler for App {
                     self.should_quit = true;
                 }
 
-                // ── Movement ──────────────────────────────────────────────
-                let mut vel = Vector2::ZERO;
-                if self.input.is_key_down(KeyCode::ArrowLeft)
-                    || self.input.is_key_down(KeyCode::KeyA)
-                {
-                    vel.x -= 1.0;
-                }
-                if self.input.is_key_down(KeyCode::ArrowRight)
-                    || self.input.is_key_down(KeyCode::KeyD)
-                {
-                    vel.x += 1.0;
-                }
-                if self.input.is_key_down(KeyCode::ArrowUp)
-                    || self.input.is_key_down(KeyCode::KeyW)
-                {
-                    vel.y -= 1.0;
-                }
-                if self.input.is_key_down(KeyCode::ArrowDown)
-                    || self.input.is_key_down(KeyCode::KeyS)
-                {
-                    vel.y += 1.0;
+                // ── Mouse hover: show hotspot name in window title ───────
+                let screen_mouse = self.input.mouse_position();
+                let cam_pos = self.camera.position();
+                let world_mouse = Vector2::new(
+                    screen_mouse.x + cam_pos.x,
+                    screen_mouse.y + cam_pos.y,
+                );
+
+                if let Some(hmap) = &self.hotspot_map {
+                    if let Some(hs) = hmap.hotspot_at(world_mouse) {
+                        if let Some(win) = &self.window {
+                            win.set_title(&hs.name);
+                        }
+                    } else if let Some(win) = &self.window {
+                        win.set_title(&self.config.title);
+                    }
                 }
 
-                let moving = vel.x != 0.0 || vel.y != 0.0;
+                // ── Left click: walk to point or interact with hotspot ───
+                if self.input.is_mouse_pressed(MouseButton::Left) {
+                    // Check if clicking a hotspot
+                    let clicked_hotspot = self
+                        .hotspot_map
+                        .as_ref()
+                        .and_then(|hmap| hmap.hotspot_at(world_mouse))
+                        .map(|hs| (hs.walk_to, hs.id.clone(), hs.actions.clone()));
+
+                    if let Some((walk_to, hotspot_id, actions)) = clicked_hotspot {
+                        // Walk to the hotspot's walk_to point, then log action
+                        let target = walk_to.unwrap_or(world_mouse);
+                        let player_center = Vector2::new(
+                            self.player_pos.x + SPRITE_SIZE / 2.0,
+                            self.player_pos.y + SPRITE_SIZE / 2.0,
+                        );
+                        if let Some(grid) = &self.walk_grid {
+                            if let Some(path) = grid.find_path(player_center, target) {
+                                self.path_follower =
+                                    Some(PathFollower::new(path, PLAYER_SPEED));
+                            }
+                        }
+                        // Log the action text
+                        if let Some(text) = actions.get("look") {
+                            log::info!("[{}] {}", hotspot_id, text);
+                        }
+                        if let Some(text) = actions.get("interact") {
+                            log::info!("[{}] {}", hotspot_id, text);
+                        }
+                    } else {
+                        // Walk to clicked point in walk area
+                        let player_center = Vector2::new(
+                            self.player_pos.x + SPRITE_SIZE / 2.0,
+                            self.player_pos.y + SPRITE_SIZE / 2.0,
+                        );
+                        if let Some(grid) = &self.walk_grid {
+                            if let Some(path) = grid.find_path(player_center, world_mouse) {
+                                self.path_follower =
+                                    Some(PathFollower::new(path, PLAYER_SPEED));
+                            }
+                        }
+                    }
+                }
+
+                // ── Path following ───────────────────────────────────────
+                let mut moving = false;
+                if let Some(follower) = &mut self.path_follower {
+                    let player_center = Vector2::new(
+                        self.player_pos.x + SPRITE_SIZE / 2.0,
+                        self.player_pos.y + SPRITE_SIZE / 2.0,
+                    );
+                    let (new_center, finished) = follower.update(player_center, dt);
+                    self.player_pos = Vector2::new(
+                        new_center.x - SPRITE_SIZE / 2.0,
+                        new_center.y - SPRITE_SIZE / 2.0,
+                    );
+                    if finished {
+                        self.path_follower = None;
+                    } else {
+                        moving = true;
+                    }
+                }
+
+                // ── Animation state ──────────────────────────────────────
                 if moving {
-                    vel = vel.normalized() * (PLAYER_SPEED * dt);
-                    self.player_pos = self.player_pos + vel;
                     self.anim_state.set_state("walk");
                 } else {
                     self.anim_state.set_state("idle");
                 }
-
-                // ── Clamp player to world bounds ──────────────────────────
-                self.player_pos.x = self.player_pos.x.clamp(0.0, WORLD_WIDTH - SPRITE_SIZE);
-                self.player_pos.y = self.player_pos.y.clamp(0.0, WORLD_HEIGHT - SPRITE_SIZE);
-
-                // ── Animate ───────────────────────────────────────────────
                 self.anim_state.update(dt);
 
-                // ── Camera follow player center ───────────────────────────
+                // ── Check exits ──────────────────────────────────────────
+                let player_center = Vector2::new(
+                    self.player_pos.x + SPRITE_SIZE / 2.0,
+                    self.player_pos.y + SPRITE_SIZE / 2.0,
+                );
+
+                // Gather exit info before mutating self
+                let exit_hit = self.scene_manager.current_room().and_then(|room| {
+                    room.exits.iter().find_map(|exit| {
+                        let r = Rect::new(exit.region.0, exit.region.1, exit.region.2, exit.region.3);
+                        if r.contains(player_center) {
+                            Some((exit.target_room.clone(), exit.id.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+
+                if let Some((target_room, exit_id)) = exit_hit {
+                    self.transition_to_room(&target_room, &exit_id);
+                }
+
+                // ── Camera follow player center ──────────────────────────
                 let player_center = Vector2::new(
                     self.player_pos.x + SPRITE_SIZE / 2.0,
                     self.player_pos.y + SPRITE_SIZE / 2.0,
                 );
                 self.camera.follow(player_center, dt);
 
-                // ── Dispatch events ───────────────────────────────────────
+                // ── Dispatch events ──────────────────────────────────────
                 self.event_bus.dispatch();
 
-                // ── Draw ──────────────────────────────────────────────────
+                // ── Draw ─────────────────────────────────────────────────
                 if let Some(renderer) = &mut self.renderer {
-                    // --- Far background layer (scroll_factor 0.1, depth 0) ---
+                    // Background (full screen, scroll 1.0, depth 0)
                     renderer.draw(DrawCommand {
-                        texture_index: self.bg_far_tex,
-                        src_rect: Rect::new(0.0, 0.0, 256.0, 256.0),
+                        texture_index: self.bg_tex,
+                        src_rect: Rect::new(0.0, 0.0, 64.0, 64.0),
                         position: Vector2::new(0.0, 0.0),
-                        size: Vector2::new(WORLD_WIDTH, WORLD_HEIGHT),
+                        size: Vector2::new(1280.0, 720.0),
                         depth: 0.0,
-                        scroll_factor: 0.1,
-                    });
-
-                    // --- Mid background layer (scroll_factor 0.5, depth 1) ---
-                    renderer.draw(DrawCommand {
-                        texture_index: self.bg_mid_tex,
-                        src_rect: Rect::new(0.0, 0.0, 256.0, 256.0),
-                        position: Vector2::new(0.0, 0.0),
-                        size: Vector2::new(WORLD_WIDTH, WORLD_HEIGHT),
-                        depth: 1.0,
-                        scroll_factor: 0.5,
-                    });
-
-                    // --- Main background layer (scroll_factor 1.0, depth 2) ---
-                    renderer.draw(DrawCommand {
-                        texture_index: self.bg_main_tex,
-                        src_rect: Rect::new(0.0, 0.0, 256.0, 256.0),
-                        position: Vector2::new(0.0, 0.0),
-                        size: Vector2::new(WORLD_WIDTH, WORLD_HEIGHT),
-                        depth: 2.0,
                         scroll_factor: 1.0,
                     });
 
-                    // --- Walkbehind mask (depth = walkbehind.depth()) ---
-                    let wb_bounds = self.walkbehind.bounds;
-                    renderer.draw(DrawCommand {
-                        texture_index: self.walkbehind_tex,
-                        src_rect: Rect::new(0.0, 0.0, wb_bounds.width, wb_bounds.height),
-                        position: Vector2::new(wb_bounds.x, wb_bounds.y),
-                        size: Vector2::new(wb_bounds.width, wb_bounds.height),
-                        depth: self.walkbehind.depth(),
-                        scroll_factor: 1.0,
-                    });
-
-                    // --- Player sprite (depth = foot Y) ---
+                    // Player sprite (depth = foot Y)
                     let frame_index = self.anim_state.current_frame().unwrap_or(0);
                     let src_rect = self
                         .sprite_sheet
@@ -428,13 +578,13 @@ impl ApplicationHandler for App {
                         scroll_factor: 1.0,
                     });
 
-                    // --- Render ---
+                    // Render
                     if let Err(e) = renderer.render(&self.camera) {
                         log::error!("Render error: {e}");
                     }
                 }
 
-                // ── End frame ─────────────────────────────────────────────
+                // ── End frame ────────────────────────────────────────────
                 self.input.end_frame();
 
                 if self.should_quit {
@@ -479,10 +629,7 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
-    )
-    .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     log::info!("Virelai Engine v{}", env!("CARGO_PKG_VERSION"));
 

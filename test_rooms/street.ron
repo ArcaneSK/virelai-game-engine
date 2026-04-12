@@ -1,0 +1,30 @@
+(
+    id: "street",
+    background_color: (0.08, 0.12, 0.25, 1.0),
+    layers: [],
+    walk_areas: [
+        (
+            id: "road",
+            polygon: [(40.0, 480.0), (1240.0, 480.0), (1240.0, 700.0), (40.0, 700.0)],
+        ),
+    ],
+    walkbehinds: [],
+    hotspots: [
+        (
+            id: "sign",
+            name: "Wooden Sign",
+            region: (600.0, 340.0, 100.0, 120.0),
+            walk_to: Some((650.0, 490.0)),
+            actions: {"look": "It reads: Welcome to Port Virelai"},
+        ),
+    ],
+    exits: [
+        (
+            id: "to_tavern",
+            target_room: "tavern",
+            region: (0.0, 400.0, 40.0, 300.0),
+            transition: "fade",
+        ),
+    ],
+    music: None,
+)

@@ -165,6 +165,12 @@ impl Renderer {
         Ok(index)
     }
 
+    /// Remove all loaded textures and their bind groups. Used during room transitions.
+    pub fn clear_textures(&mut self) {
+        self.textures.clear();
+        self.texture_bind_groups.clear();
+    }
+
     /// Queue a draw command for the next render call.
     pub fn draw(&mut self, cmd: DrawCommand) {
         self.draw_queue.push(cmd);
