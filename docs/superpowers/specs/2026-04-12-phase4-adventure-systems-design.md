@@ -46,6 +46,10 @@ FlagStore {
 
 **Condition model:** A `Vec<String>` of flag names that must all be true. No boolean expression parser. If a choice requires `["has_key", "talked_to_guard"]`, both must be true. Empty conditions = always satisfied.
 
+**Known limitation:** Negative conditions (e.g., "show only if player has NOT done X") are not supported in Phase 4. This is deferred — a `requires_not` field or expression parser can be added later if needed.
+
+**Relationship to existing `FlagChanged` event:** The `EngineEvent::FlagChanged { key, value }` variant already exists. `FlagStore` itself does not emit events (it has no access to the event bus). The game loop is responsible for emitting `FlagChanged` after calling `flags.set()` when it needs other systems to react to the change.
+
 ### Extended Events
 
 New variants added to `EngineEvent`:
@@ -88,7 +92,7 @@ VerbState {
 
 ### Verb Bar
 
-Rendered at bottom of screen (always visible). Four clickable buttons with text labels ("Look", "Take", "Use", "Talk"). Left-click a button sets the active verb. Active button is highlighted (different background color).
+Rendered at bottom of screen (always visible). Five clickable buttons: four verb buttons ("Look", "Take", "Use", "Talk") plus an inventory toggle button ("Items") at the right end. Left-click a verb button sets the active verb. Active verb button is highlighted (different background color). Left-click "Items" toggles the inventory panel (same as pressing Tab).
 
 ### Verb Coin
 
@@ -104,7 +108,7 @@ Right-click anywhere in the world opens a radial popup at cursor position with t
   - `Use` — if player has a selected inventory item, look up `use_on` in the item registry. If no item selected, show hotspot's "interact" action text.
 - **Left-click on empty walk area:** walk there (ignores current verb)
 - **Right-click:** open verb coin (world mode) or examine item (inventory mode)
-- Cursor tints based on active verb (color overlay on sprite, no custom cursor images)
+- Cursor visual: the player sprite's color tint does not change. Instead, a small colored dot is drawn at the cursor position to indicate the active verb. Colors: Look = blue, Take = green, Use = yellow, TalkTo = white. This is a placeholder — custom cursor images come in a later phase.
 
 ---
 
@@ -149,8 +153,8 @@ text = "Safe travels!"
 
 ### Node Types (Phase 4)
 
-- **say** — NPC speaks `text`. Auto-advances to `next` node (if set) after player clicks to continue. Can set flags via `sets` list.
-- **choice** — Displays `text` as prompt, then a list of choices. Each choice has `text`, `next` node id, and optional `requires` (flag list). Choices with unmet requirements are hidden. Player clicks a choice to advance.
+- **say** — NPC speaks `text`. Player clicks to continue. If `next` is set, advances to that node. If `next` is absent/null, the dialog ends and the game returns to Explore mode. Can set flags via `sets` list.
+- **choice** — Displays `text` as prompt, then a list of choices. Each choice has `text`, `next` node id, and optional `requires` (flag list). Choices with unmet requirements are hidden. If all choices are hidden (all requirements unmet), the dialog ends. Player clicks a visible choice to advance.
 
 Node types `anchor`, `bark`, `ai` are deferred to Phase 6.
 
@@ -166,7 +170,7 @@ Node types `anchor`, `bark`, `ai` are deferred to Phase 6.
   - `get_node(character_id, node_id) -> Option<&DialogNode>`
   - `available_choices(node, flags: &FlagStore) -> Vec<(usize, &DialogChoice)>` — filters by flag requirements
 - `DialogState` — `character_id: String`, `current_node_id: String`, `finished: bool`.
-  - `advance(choice_index, engine, flags) -> DialogState` — moves to next node based on choice or `next` field. Returns updated state.
+  - `advance(&mut self, choice_index, engine)` — mutates in place, moving to the next node based on choice or `next` field. Sets `finished = true` if the next node doesn't exist. `choice_index` is ignored for `say` nodes (uses `next` field instead).
 
 ### Design Principle
 
@@ -221,7 +225,8 @@ Same as dialog — `ItemRegistry` and `Inventory` are pure data. No events, no r
 - **Item slots:** Procedural colored rectangles (like sprite sheet) with item name rendered via bitmap font
 - **Interaction:**
   - Click item → selects it (highlighted border). Click again → deselects.
-  - With item selected, close panel → active verb becomes `Use`, cursor shows item name. Next left-click on hotspot applies the selected item.
+  - With item selected, click a *different* item in the panel → attempts combination. If `ItemRegistry.find_combination(selected, clicked)` returns a match, consume both items, add the result item, and show the combination's `text` in a TextBox. If no match, show "Those don't go together." in a TextBox.
+  - With item selected, close panel (Tab or click away) → active verb becomes `Use`, cursor shows item name. Next left-click on a hotspot applies the selected item via `use_on`.
   - Right-click item → shows item description in TextBox (examine)
 
 ---
@@ -244,7 +249,7 @@ BitmapFont {
 ```
 
 **Methods:**
-- `new(renderer) -> Self` — generates the font texture atlas procedurally and registers it
+- `new(renderer: &mut Renderer) -> Self` — generates the font texture atlas procedurally, registers it via `renderer.create_texture_rgba()`, and stores the returned `texture_index`. Does not hold a reference to the renderer.
 - `measure_text(text, scale) -> (f32, f32)` — returns pixel dimensions
 - `draw_text(renderer, text, position, color, scale, depth)` — queues DrawCommands for each character glyph
 
@@ -283,6 +288,10 @@ TextBox {
 
 New optional fields in `HotspotDef` (RON), all with defaults for backward compatibility:
 
+The existing `actions: HashMap<String, String>` field maps verb names to response text. Keys correspond to verb names: `"look"` for Look, `"interact"` for Use (without an item), `"take"` for Take (when no `pickup_item`), `"talk"` for TalkTo (when no `dialog_ref`). This mapping is used as fallback text when the verb-specific field (like `dialog_ref`) is absent.
+
+New optional fields, all with serde defaults for backward compatibility:
+
 - `dialog_ref: Option<String>` — character ID whose dialog starts on `TalkTo`. Default: `None`.
 - `pickup_item: Option<String>` — item ID added to inventory on `Take`. Default: `None`.
 - `visible_when: Vec<String>` — flag conditions for visibility. Default: `[]` (always visible).
@@ -296,14 +305,29 @@ Existing `tavern.ron` and `street.ron` parse unchanged since all new fields have
 
 ### Interaction State Machine
 
+Top-level enum states:
+
 ```
-Explore  --(right-click)--> VerbCoin --(select/cancel)--> Explore
-Explore  --(left-click hotspot)--> WalkTo --> ApplyVerb --> [ShowText | Dialog | Pickup] --> Explore
-Explore  --(Tab)--> InventoryPanel --(select item/close)--> Explore
-Dialog   --(click choice/continue)--> Dialog --> ... --> Explore
+enum InteractionMode { Explore, VerbCoin, InventoryPanel, Dialog, ShowText }
 ```
 
-While in `Dialog` or `InventoryPanel` mode, world clicks are ignored.
+Transitions:
+```
+Explore       --(right-click)-----------> VerbCoin
+VerbCoin      --(select verb / cancel)--> Explore
+Explore       --(Tab / Items button)----> InventoryPanel
+InventoryPanel --(close / select item)--> Explore
+Explore       --(left-click hotspot)----> [walks to hotspot, then applies verb]
+              verb=TalkTo + dialog_ref -> Dialog
+              verb=Look/Use/Take -------> ShowText (displays action text)
+Dialog        --(click choice/continue)-> Dialog (next node)
+Dialog        --(dialog ends)-----------> Explore
+ShowText      --(click to dismiss)------> Explore
+```
+
+Walk-to and verb application are handled procedurally within `Explore` mode (using `PathFollower` and a pending-action field), not as separate enum states.
+
+While in `Dialog`, `InventoryPanel`, `VerbCoin`, or `ShowText` mode, world clicks are ignored.
 
 ### App Struct Additions
 
@@ -319,7 +343,7 @@ bitmap_font: BitmapFont
 active_text_box: Option<TextBox>
 ```
 
-FlagStore added to SceneManager (already exists in the struct).
+FlagStore will be added as a new field on SceneManager.
 
 ### Render Depth Order
 
@@ -414,6 +438,7 @@ Follows the existing "never crash, always degrade" philosophy:
 - Flag condition references unknown flag → treated as false
 - Hotspot references unknown dialog_ref → "I can't talk to that" response
 - Hotspot references unknown pickup_item → "I can't take that" response
+- Combination result references unloaded item → item is still added to inventory by ID; ItemRegistry.get() returns None so it displays with placeholder name "???" until the definition is loaded
 
 ---
 
