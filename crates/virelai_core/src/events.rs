@@ -1,18 +1,13 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Verb {
     Look,
     Take,
+    #[default]
     Use,
     TalkTo,
-}
-
-impl Default for Verb {
-    fn default() -> Self {
-        Self::Use
-    }
 }
 
 impl fmt::Display for Verb {

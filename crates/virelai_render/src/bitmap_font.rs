@@ -134,7 +134,7 @@ impl BitmapFont {
     /// with the renderer. Does not hold a reference to the renderer.
     pub fn new(renderer: &mut Renderer) -> Self {
         let columns = ATLAS_COLS;
-        let rows = ((GLYPH_COUNT as u32) + columns - 1) / columns;
+        let rows = (GLYPH_COUNT as u32).div_ceil(columns);
         let atlas_width = columns * GLYPH_W;
         let atlas_height = rows * GLYPH_H;
 
@@ -228,7 +228,7 @@ impl BitmapFont {
                 continue;
             }
 
-            let glyph_idx = (code - FIRST_CHAR as u32) as u32;
+            let glyph_idx = code - FIRST_CHAR as u32;
             let col = glyph_idx % self.columns;
             let row = glyph_idx / self.columns;
 
