@@ -1,0 +1,37 @@
+(
+    id: "tavern",
+    background_color: (0.25, 0.15, 0.1, 1.0),
+    layers: [],
+    walk_areas: [
+        (
+            id: "floor",
+            polygon: [(80.0, 400.0), (1200.0, 400.0), (1200.0, 680.0), (80.0, 680.0)],
+        ),
+    ],
+    walkbehinds: [],
+    hotspots: [
+        (
+            id: "barrel",
+            name: "Old Barrel",
+            region: (200.0, 340.0, 80.0, 60.0),
+            walk_to: Some((240.0, 420.0)),
+            actions: {"look": "A dusty old barrel.", "interact": "It won't budge."},
+        ),
+        (
+            id: "painting",
+            name: "Painting",
+            region: (500.0, 200.0, 120.0, 140.0),
+            walk_to: Some((560.0, 410.0)),
+            actions: {"look": "A painting of a ship at sea."},
+        ),
+    ],
+    exits: [
+        (
+            id: "to_street",
+            target_room: "street",
+            region: (1180.0, 400.0, 40.0, 280.0),
+            transition: "fade",
+        ),
+    ],
+    music: None,
+)
