@@ -2,6 +2,34 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "virelai", about = "Virelai Adventure Game Engine")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the game (default)
+    Run {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+        /// Enable release mode (compressed saves)
+        #[arg(long)]
+        release: bool,
+    },
+    /// Validate project files
+    Check {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
 use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
 use virelai_anim::state_machine::AnimationStateMachine;
@@ -1582,15 +1610,34 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info"),
+    ).init();
 
+    let cli = Cli::parse();
+
+    match cli.command {
+        Some(Commands::Check { project }) => {
+            run_check(project);
+        }
+        Some(Commands::Run { project, release }) => {
+            run_game(project, release);
+        }
+        None => {
+            run_game(None, false);
+        }
+    }
+}
+
+fn run_game(_project_flag: Option<String>, _release: bool) {
     log::info!("Virelai Engine v{}", env!("CARGO_PKG_VERSION"));
-
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-
     let mut app = App::new();
     event_loop.run_app(&mut app).expect("Event loop error");
-
     log::info!("Virelai Engine shut down cleanly");
+}
+
+fn run_check(_project_flag: Option<String>) {
+    log::info!("virelai check: not yet implemented");
 }

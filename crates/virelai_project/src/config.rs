@@ -21,7 +21,7 @@ pub struct ProjectConfig {
 }
 
 /// Game identity metadata.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProjectInfo {
     #[serde(default)]
     pub name: String,
@@ -31,15 +31,6 @@ pub struct ProjectInfo {
     pub start_room: String,
 }
 
-impl Default for ProjectInfo {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            version: String::new(),
-            start_room: String::new(),
-        }
-    }
-}
 
 /// Display / window configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -180,14 +171,9 @@ pub struct CustomSettingDef {
 }
 
 /// Build configuration.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct BuildConfig {
     #[serde(default)]
     pub compress_saves: bool,
 }
 
-impl Default for BuildConfig {
-    fn default() -> Self {
-        Self { compress_saves: false }
-    }
-}

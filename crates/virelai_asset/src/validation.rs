@@ -30,6 +30,7 @@ pub struct ValidationError {
 /// - `use_on_refs` -- (item_id, hotspot_id) pairs from item use_on definitions
 /// - `known_hotspots` -- set of all hotspot IDs across all rooms (for use_on validation)
 /// - `asset_files` -- list of (relative_path, absolute_path) for all cataloged assets to verify on disk
+#[allow(clippy::too_many_arguments)]
 pub fn validate(
     known_rooms: &HashSet<String>,
     known_dialogs: &HashSet<String>,
