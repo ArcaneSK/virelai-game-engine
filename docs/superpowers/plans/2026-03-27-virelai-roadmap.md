@@ -31,8 +31,9 @@ Each phase produces working, testable software. Phases are sequential — each b
 
 ## Phase 6: AI Dialog
 **Crates:** `virelai_ai`
-**Milestone:** AI dialog nodes generate responses via API backend. Constraints and validation work. Fallback to scripted text on failure. Per-node enable/disable.
+**Milestone:** AI dialog nodes generate responses via HTTP API backend (OpenAI-compatible, covers OpenAI, Anthropic, llama.cpp server, Ollama). Constraints and validation work. Fallback to scripted text on failure. Per-node enable/disable. Character AI profiles with personality, speech style, knowledge, and secrets.
 **Depends on:** Phase 4
+**Future:** Embedded model support (in-process via FFI) planned for a later phase.
 
 ## Phase 7: Dev Tools
 **Crates:** `virelai_debug`, `virelai_editor`
@@ -48,3 +49,9 @@ Each phase produces working, testable software. Phases are sequential — each b
 **Crates:** Cross-cutting (native plugin API, packaging)
 **Milestone:** Native plugins load from `plugins/` directory. `virelai build` produces distributable packages. Localization string tables work.
 **Depends on:** Phase 7, Phase 8
+
+## Phase 10: Voice & TTS
+**Crates:** `virelai_voice` (or extension of `virelai_audio` + `virelai_ai`)
+**Milestone:** Per-character voice profiles with unique voices. TTS integration for AI-generated dialog nodes (API-based: ElevenLabs, OpenAI TTS, or similar). Pre-recorded voice playback with text-audio sync. Lip-sync support (Rhubarb format). Voice selection configurable per character in dialog TOML files. Embedded TTS engine support for offline play.
+**Depends on:** Phase 6, Phase 3 (audio)
+**Design goals:** Fast and reliable voice synthesis. Wide range of distinct voices so every NPC sounds unique. Built-in to the engine, not a plugin — voice is a first-class feature.

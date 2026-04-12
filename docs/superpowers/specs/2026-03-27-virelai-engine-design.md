@@ -254,6 +254,8 @@ Dialogs are defined in TOML files per character. Each file contains:
 - Per-node voice file references with text-audio synchronization
 - Lip-sync support (Rhubarb format)
 - TTS fallback for AI-generated nodes without pre-recorded audio (local or API, configurable per character voice profile)
+- **Per-character voice profiles:** Each NPC has a unique voice identity. Voice selection is configurable per character in dialog TOML files. TTS providers should support a wide range of distinct voices so every character sounds different.
+- **TTS as a first-class engine feature:** Voice synthesis is built into the engine, not a plugin. The engine provides fast, reliable TTS with support for both API-based providers (ElevenLabs, OpenAI TTS) and embedded TTS engines for offline play.
 - Automatic music ducking during dialog with configurable fade curves
 - SFX priority system per audio channel
 
