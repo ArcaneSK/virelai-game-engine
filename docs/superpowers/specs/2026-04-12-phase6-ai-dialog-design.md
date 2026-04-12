@@ -44,14 +44,16 @@ log.workspace = true
 
 ## 2. Dialog System Extensions
 
-### New DialogNode Fields
+### Extended DialogNode Fields
 
 All backward-compatible via `#[serde(default)]`:
 
-- `ai: bool` — default `false`. Marks this node for AI generation.
-- `fallback: Option<String>` — text displayed if AI fails/times out. Required when `ai = true`.
+- `text` field changes from `String` to `Option<String>` with `#[serde(default)]`. For `Say` and `Choice` nodes, `text` is expected (missing text renders as empty string). For `Ai` nodes, `text` is unused (the response comes from generation).
+- `fallback: Option<String>` — text displayed if AI generation fails/times out. For `Ai` nodes, if fallback is `None` and AI fails, the engine displays "..." as a placeholder.
 - `constraints: Option<String>` — guardrails for the LLM (e.g., "Keep under 100 words. Don't reveal the treasure location.")
-- `enabled: bool` — default `true`. When `false`, AI is skipped and `fallback` is used. Allows toggling without removing the node.
+- `enabled: bool` — default `true`. When `false` on an `Ai` node, AI is skipped and `fallback` is used immediately. Allows toggling without removing the node.
+
+**Removed:** The `ai: bool` field is NOT needed. AI behavior is determined solely by `node_type == Ai`. The `enabled` field handles the "skip AI" case.
 
 ### New NodeType Variant
 
@@ -67,9 +69,11 @@ pub enum NodeType {
 }
 ```
 
-An `Ai` node behaves like a `Say` node (displays text, advances to `next`) but the text comes from generation instead of the `text` field.
+An `Ai` node behaves like a `Say` node (displays text, advances to `next`) but the text comes from generation instead of the `text` field. The game loop checks `node_type == Ai && enabled == true` to trigger AI generation.
 
 ### AIProfile
+
+Defined in `virelai_dialog` (where it is deserialized from TOML). The `virelai_ai` crate does NOT reference this type directly — instead, the game loop extracts the profile data and passes it into `AIContext` as plain fields (personality string, speech_style string, knowledge vec, secrets vec). This avoids `virelai_ai` depending on `virelai_dialog`.
 
 New optional section in dialog TOML files:
 
@@ -126,7 +130,6 @@ choices = [
 [[nodes]]
 id = "ship_ai"
 type = "ai"
-ai = true
 enabled = true
 fallback = "Aye, the seas are treacherous these days."
 constraints = "Keep answer under 100 words. Do not reveal exact ship coordinates. Stay in character."
@@ -135,7 +138,6 @@ next = "greeting_choices"
 [[nodes]]
 id = "locals_ai"
 type = "ai"
-ai = true
 enabled = true
 fallback = "The folk around here keep to themselves, mostly."
 constraints = "Gossip about locals without being mean-spirited. Do not mention the guard captain's secret."
@@ -241,7 +243,7 @@ struct AIConfig {
     enabled: bool,          // default false
     base_url: String,       // default "https://api.openai.com/v1"
     model: String,          // default "gpt-4-turbo"
-    api_key_env: String,    // default "VIRELAI_AI_KEY"
+    api_key_env: String,    // default "OPENAI_API_KEY"
     timeout_secs: u32,      // default 5
     max_tokens: u32,        // default 200
 }
@@ -260,12 +262,18 @@ Assembled by the game loop from current state, passed to the AI crate:
 ```
 struct AIContext {
     character_id: String,
-    profile: AIProfile,
+    personality: String,
+    speech_style: String,
+    knowledge: Vec<String>,
+    secrets: Vec<String>,
     conversation_history: Vec<DialogTurn>,
     game_flags: HashMap<String, bool>,
     player_inventory: Vec<String>,
     node_constraints: Option<String>,
 }
+```
+
+The game loop populates `AIContext` from `DialogFile.ai_profile` fields and game state. `game_flags` is populated via `FlagStore::all_flags().clone()` (the `all_flags()` method was added in Phase 5 and returns `&HashMap<String, bool>`).
 ```
 
 ### DialogTurn
@@ -279,7 +287,7 @@ struct DialogTurn {
 }
 ```
 
-The game loop tracks conversation history — each displayed dialog node (Say, Choice selection, AI response) appends a `DialogTurn`. History is cleared when a dialog ends.
+The game loop tracks conversation history — each displayed dialog node (Say, Choice selection, AI response) appends a `DialogTurn`. History is cleared when a dialog ends. When building the prompt, only the last 20 turns are included to avoid exceeding token limits. This cap is hardcoded for Phase 6 — a configurable token budget can be added later.
 
 ### Prompt Building
 
@@ -352,7 +360,7 @@ The AI thread blocks on the receive channel. When it gets a request, it calls `b
 
 ### Game Loop Flow (AI Node)
 
-1. `DialogEngine.get_node()` returns a node with `node_type == Ai` and `ai == true` and `enabled == true`
+1. `DialogEngine.get_node()` returns a node with `node_type == Ai` and `enabled == true`
 2. Check if AI is configured (`[ai] enabled = true` in project.toml, backend API key available)
 3. If AI disabled/unconfigured → use `fallback` text immediately, behave as Say node
 4. Assemble `AIContext` from current game state (flags, inventory, conversation history, character profile)
@@ -382,7 +390,7 @@ ai_request_tx: Option<mpsc::Sender<AIGenerationRequest>>,
 ai_response_rx: Option<mpsc::Receiver<AIGenerationResponse>>,
 waiting_for_ai: bool,
 ai_wait_start: Option<Instant>,
-ai_timeout_secs: f32,
+ai_timeout_secs: u32,
 conversation_history: Vec<DialogTurn>,
 ```
 
@@ -444,7 +452,7 @@ crates/
     src/
       lib.rs            # Re-exports
       backend.rs        # AIBackend trait, HttpBackend, AIRequest, AIError
-      context.rs        # AIContext, AIProfile, DialogTurn, prompt building
+      context.rs        # AIContext, DialogTurn, prompt building
       validation.rs     # validate_response() — secrets filter, empty check
       generation.rs     # generate_response() — orchestrates context → backend → validation
     tests/
