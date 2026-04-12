@@ -156,12 +156,11 @@ impl WalkGrid {
                     continue;
                 }
 
-                if dx != 0 && dy != 0 {
-                    if !self.is_walkable(current.x, ny)
-                        || !self.is_walkable(nx, current.y)
-                    {
-                        continue;
-                    }
+                if dx != 0 && dy != 0
+                    && (!self.is_walkable(current.x, ny)
+                        || !self.is_walkable(nx, current.y))
+                {
+                    continue;
                 }
 
                 let cost = if dx != 0 && dy != 0 { 14 } else { 10 };

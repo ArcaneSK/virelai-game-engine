@@ -1,4 +1,4 @@
-use virelai_scene::room::{RoomDef, ExitDef, HotspotDef, WalkAreaDef};
+use virelai_scene::room::RoomDef;
 
 const SAMPLE_ROOM: &str = r#"(
     id: "tavern",

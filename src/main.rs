@@ -79,6 +79,7 @@ struct App {
 
     // Scene
     scene_manager: SceneManager,
+    #[allow(dead_code)] // Will be used when rooms have music
     audio_engine: Option<AudioEngine>,
 
     // Room runtime data

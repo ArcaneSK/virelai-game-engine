@@ -1,5 +1,4 @@
 use virelai_scene::scene_manager::SceneManager;
-use virelai_scene::room::RoomDef;
 
 const ROOM_A: &str = r#"(
     id: "room_a",
