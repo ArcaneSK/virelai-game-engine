@@ -30,6 +30,10 @@ enum Commands {
     },
 }
 
+use virelai_project::config::MenuTheme;
+use virelai_project::context::ProjectContext;
+use virelai_project::settings::ResolvedSettings;
+
 use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
 use virelai_anim::state_machine::AnimationStateMachine;
@@ -77,6 +81,27 @@ const INV_COLS: usize = 8;
 
 const FONT_SCALE: f32 = 2.0;
 
+// -- Options menu constants --------------------------------------------------
+
+const MENU_PANEL_X: f32 = 190.0;
+const MENU_PANEL_Y: f32 = 60.0;
+const MENU_PANEL_W: f32 = 900.0;
+const MENU_PANEL_H: f32 = 600.0;
+const MENU_TAB_Y: f32 = 70.0;
+const MENU_TAB_HEIGHT: f32 = 30.0;
+const MENU_CONTENT_Y: f32 = 120.0;
+const MENU_ROW_HEIGHT: f32 = 50.0;
+const MENU_LABEL_X: f32 = 220.0;
+const MENU_VALUE_X: f32 = 700.0;
+
+const COMMON_RESOLUTIONS: [(u32, u32); 5] = [
+    (1280, 720),
+    (1366, 768),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+];
+
 // -- Interaction State Machine -----------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +111,7 @@ enum InteractionMode {
     InventoryPanel,
     Dialog,
     ShowText,
+    OptionsMenu,
 }
 
 /// Tracks verb state and coin menu.
@@ -201,6 +227,17 @@ struct App {
     bg_tex: usize,
     sprite_tex: usize,
     ui_tex: usize, // 1x1 white pixel for UI backgrounds
+
+    // Options menu
+    options_tab: usize,        // 0 = Display, 1 = Audio, 2 = Custom
+    menu_overlay_tex: usize,   // 1x1 texture created from menu_theme.bg_color
+    menu_panel_tex: usize,     // 1x1 texture created from menu_theme.panel_color
+
+    // Project context (None in fallback mode)
+    project_ctx: Option<ProjectContext>,
+    resolved_settings: Option<ResolvedSettings>,
+    #[allow(dead_code)] // used in Task 13 save/load
+    compress_saves: bool,
 
     // Timing
     last_time: Instant,
@@ -350,6 +387,12 @@ impl App {
             bg_tex: 0,
             sprite_tex: 0,
             ui_tex: 0,
+            options_tab: 0,
+            menu_overlay_tex: 0,
+            menu_panel_tex: 0,
+            project_ctx: None,
+            resolved_settings: None,
+            compress_saves: false,
             last_time: Instant::now(),
         }
     }
@@ -1074,6 +1117,206 @@ fn draw_inventory_panel(
     }
 }
 
+/// Draw the options menu overlay.
+fn draw_options_menu(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    menu_overlay_tex: usize,
+    menu_panel_tex: usize,
+    active_tab: usize,
+    resolved: &ResolvedSettings,
+    custom_defs: &[virelai_project::config::CustomSettingDef],
+    menu_theme: &MenuTheme,
+) {
+    // Dark overlay background
+    renderer.draw(DrawCommand {
+        texture_index: menu_overlay_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(0.0, 0.0),
+        size: Vector2::new(1280.0, 720.0),
+        depth: 970.0,
+        scroll_factor: 0.0,
+    });
+
+    // Panel background
+    renderer.draw(DrawCommand {
+        texture_index: menu_panel_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(MENU_PANEL_X, MENU_PANEL_Y),
+        size: Vector2::new(MENU_PANEL_W, MENU_PANEL_H),
+        depth: 971.0,
+        scroll_factor: 0.0,
+    });
+
+    let font_scale = menu_theme.font_scale;
+
+    // Tab labels
+    let tabs = ["Display", "Audio", "Custom"];
+    let tab_width = 120.0;
+    for (i, label) in tabs.iter().enumerate() {
+        let tx = MENU_PANEL_X + 20.0 + i as f32 * tab_width;
+        let color = if i == active_tab {
+            Color::new(1.0, 0.85, 0.2, 1.0)
+        } else {
+            Color::WHITE
+        };
+        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, font_scale, 973.0);
+    }
+
+    // Content based on active tab
+    match active_tab {
+        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale),
+        1 => draw_audio_tab(renderer, font, ui_tex, resolved, font_scale),
+        2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs, font_scale),
+        _ => {}
+    }
+
+    // Quit button at bottom
+    let quit_y = MENU_PANEL_Y + MENU_PANEL_H - 50.0;
+    font.draw_text(
+        renderer,
+        "[ Quit Game ]",
+        Vector2::new(MENU_LABEL_X, quit_y),
+        Color::new(1.0, 0.4, 0.4, 1.0),
+        font_scale,
+        973.0,
+    );
+}
+
+fn draw_display_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    _ui_tex: usize,
+    resolved: &ResolvedSettings,
+    font_scale: f32,
+) {
+    let mut y = MENU_CONTENT_Y;
+
+    // Resolution
+    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    let res_text = format!("< {}x{} >", resolved.display_width(), resolved.display_height());
+    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+    y += MENU_ROW_HEIGHT;
+
+    // Fullscreen
+    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
+    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+}
+
+fn draw_audio_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    resolved: &ResolvedSettings,
+    font_scale: f32,
+) {
+    let mut y = MENU_CONTENT_Y;
+
+    // Music Volume
+    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.music_volume(), 100, font_scale);
+    y += MENU_ROW_HEIGHT;
+
+    // SFX Volume
+    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
+}
+
+fn draw_custom_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    resolved: &ResolvedSettings,
+    custom_defs: &[virelai_project::config::CustomSettingDef],
+    font_scale: f32,
+) {
+    use virelai_project::settings::SettingValue;
+    let mut y = MENU_CONTENT_Y;
+
+    for def in custom_defs {
+        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+
+        match def.setting_type.as_str() {
+            "toggle" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Bool(b)) => b,
+                    _ => false,
+                };
+                let text = if val { "ON" } else { "OFF" };
+                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+            }
+            "slider" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Int(n)) => n as u32,
+                    _ => 0,
+                };
+                let max = def.max.unwrap_or(10) as u32;
+                draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, val, max, font_scale);
+            }
+            "choice" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Text(s)) => s,
+                    _ => String::new(),
+                };
+                let text = format!("< {} >", val);
+                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+            }
+            _ => {}
+        }
+
+        y += MENU_ROW_HEIGHT;
+    }
+
+    if custom_defs.is_empty() {
+        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), font_scale, 973.0);
+    }
+}
+
+/// Draw a horizontal slider bar with numeric value.
+fn draw_slider(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    x: f32,
+    y: f32,
+    value: u32,
+    max: u32,
+    font_scale: f32,
+) {
+    let bar_width = 150.0;
+    let bar_height = 12.0;
+    let bar_y = y + 6.0;
+    let fill_ratio = if max > 0 { value as f32 / max as f32 } else { 0.0 };
+
+    // Background bar (dark)
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(x, bar_y),
+        size: Vector2::new(bar_width, bar_height),
+        depth: 973.0,
+        scroll_factor: 0.0,
+    });
+
+    // Filled portion
+    if fill_ratio > 0.0 {
+        renderer.draw(DrawCommand {
+            texture_index: ui_tex,
+            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            position: Vector2::new(x + 1.0, bar_y + 1.0),
+            size: Vector2::new((bar_width - 2.0) * fill_ratio, bar_height - 2.0),
+            depth: 974.0,
+            scroll_factor: 0.0,
+        });
+    }
+
+    // Numeric label
+    let label = format!("{}", value);
+    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, font_scale, 973.0);
+}
+
 /// Draw the cursor verb indicator dot.
 fn draw_cursor_indicator(
     renderer: &mut Renderer,
@@ -1206,17 +1449,34 @@ impl ApplicationHandler for App {
                 let dt = now.duration_since(self.last_time).as_secs_f32().min(0.1);
                 self.last_time = now;
 
-                // -- Quit --
+                // -- Escape handling --
                 if self.input.is_key_pressed(KeyCode::Escape) {
-                    if self.mode != InteractionMode::Explore {
-                        // Escape closes any overlay
-                        self.mode = InteractionMode::Explore;
-                        self.active_text_box = None;
-                        self.verb_state.coin_visible = false;
-                        self.inv_selected_slot = None;
-                    } else {
-                        self.event_bus.emit(EngineEvent::Shutdown);
-                        self.should_quit = true;
+                    match self.mode {
+                        InteractionMode::OptionsMenu => {
+                            // Close menu, save settings
+                            self.mode = InteractionMode::Explore;
+                            if let (Some(ref ctx), Some(ref resolved)) =
+                                (&self.project_ctx, &self.resolved_settings)
+                            {
+                                let settings = resolved.to_player_settings();
+                                let path = ctx.saves_dir().join("settings.toml");
+                                if let Err(e) = settings.save_to_file(&path) {
+                                    log::warn!("Failed to save settings: {e}");
+                                }
+                            }
+                        }
+                        InteractionMode::Explore => {
+                            // Open options menu instead of quitting
+                            self.mode = InteractionMode::OptionsMenu;
+                            self.options_tab = 0;
+                        }
+                        _ => {
+                            // Close any other overlay
+                            self.mode = InteractionMode::Explore;
+                            self.active_text_box = None;
+                            self.verb_state.coin_visible = false;
+                            self.inv_selected_slot = None;
+                        }
                     }
                 }
 
@@ -1352,6 +1612,185 @@ impl ApplicationHandler for App {
                         if self.input.is_mouse_pressed(MouseButton::Left) {
                             self.active_text_box = None;
                             self.mode = InteractionMode::Explore;
+                        }
+                    }
+
+                    InteractionMode::OptionsMenu => {
+                        // Options menu click handling
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            let mx = screen_mouse.x;
+                            let my = screen_mouse.y;
+
+                            // Tab clicks
+                            if my >= MENU_TAB_Y && my < MENU_TAB_Y + MENU_TAB_HEIGHT {
+                                let tab_width = 120.0;
+                                for i in 0..3 {
+                                    let tx = MENU_PANEL_X + 20.0 + i as f32 * tab_width;
+                                    if mx >= tx && mx < tx + tab_width {
+                                        self.options_tab = i as usize;
+                                    }
+                                }
+                            }
+
+                            // Quit button
+                            let quit_y = MENU_PANEL_Y + MENU_PANEL_H - 50.0;
+                            if my >= quit_y
+                                && my < quit_y + 30.0
+                                && mx >= MENU_LABEL_X
+                                && mx < MENU_LABEL_X + 200.0
+                            {
+                                self.event_bus.emit(EngineEvent::Shutdown);
+                                self.should_quit = true;
+                            }
+
+                            // Display tab: Resolution cycle, Fullscreen toggle
+                            if self.options_tab == 0 {
+                                let res_y = MENU_CONTENT_Y;
+                                if my >= res_y && my < res_y + MENU_ROW_HEIGHT {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let current =
+                                            (resolved.display_width(), resolved.display_height());
+                                        let idx = COMMON_RESOLUTIONS
+                                            .iter()
+                                            .position(|r| *r == current)
+                                            .unwrap_or(0);
+                                        let new_idx = if mx < MENU_VALUE_X + 30.0 {
+                                            if idx == 0 {
+                                                COMMON_RESOLUTIONS.len() - 1
+                                            } else {
+                                                idx - 1
+                                            }
+                                        } else {
+                                            (idx + 1) % COMMON_RESOLUTIONS.len()
+                                        };
+                                        let (w, h) = COMMON_RESOLUTIONS[new_idx];
+                                        resolved.set_display(w, h, resolved.fullscreen());
+                                        if let Some(ref window) = self.window {
+                                            let _ = window.request_inner_size(
+                                                winit::dpi::LogicalSize::new(w, h),
+                                            );
+                                        }
+                                    }
+                                }
+                                let fs_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                if my >= fs_y && my < fs_y + MENU_ROW_HEIGHT {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let new_fs = !resolved.fullscreen();
+                                        resolved.set_display(
+                                            resolved.display_width(),
+                                            resolved.display_height(),
+                                            new_fs,
+                                        );
+                                        if let Some(ref window) = self.window {
+                                            window.set_fullscreen(if new_fs {
+                                                Some(winit::window::Fullscreen::Borderless(None))
+                                            } else {
+                                                None
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Audio tab: Volume sliders
+                            if self.options_tab == 1 {
+                                let music_y = MENU_CONTENT_Y;
+                                let sfx_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                if my >= music_y
+                                    && my < music_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_music_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                                if my >= sfx_y
+                                    && my < sfx_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_sfx_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                            }
+
+                            // Custom tab: toggle/slider/choice clicks
+                            if self.options_tab == 2 {
+                                if let Some(ref ctx) = self.project_ctx {
+                                    let defs = ctx.custom_settings().to_vec();
+                                    for (i, def) in defs.iter().enumerate() {
+                                        let row_y =
+                                            MENU_CONTENT_Y + i as f32 * MENU_ROW_HEIGHT;
+                                        if my >= row_y && my < row_y + MENU_ROW_HEIGHT {
+                                            if let Some(ref mut resolved) =
+                                                self.resolved_settings
+                                            {
+                                                use virelai_project::settings::SettingValue;
+                                                match def.setting_type.as_str() {
+                                                    "toggle" => {
+                                                        let current =
+                                                            match resolved.get_custom(&def.id) {
+                                                                Some(SettingValue::Bool(b)) => b,
+                                                                _ => false,
+                                                            };
+                                                        resolved.set_custom(
+                                                            &def.id,
+                                                            SettingValue::Bool(!current),
+                                                        );
+                                                    }
+                                                    "slider" => {
+                                                        if mx >= MENU_VALUE_X
+                                                            && mx < MENU_VALUE_X + 150.0
+                                                        {
+                                                            let min = def.min.unwrap_or(0);
+                                                            let max = def.max.unwrap_or(10);
+                                                            let ratio = ((mx - MENU_VALUE_X)
+                                                                / 150.0)
+                                                                .clamp(0.0, 1.0);
+                                                            let val = min
+                                                                + ((max - min) as f32 * ratio)
+                                                                    as i32;
+                                                            resolved.set_custom(
+                                                                &def.id,
+                                                                SettingValue::Int(val),
+                                                            );
+                                                        }
+                                                    }
+                                                    "choice" => {
+                                                        let current =
+                                                            match resolved.get_custom(&def.id) {
+                                                                Some(SettingValue::Text(s)) => s,
+                                                                _ => String::new(),
+                                                            };
+                                                        if !def.options.is_empty() {
+                                                            let idx = def
+                                                                .options
+                                                                .iter()
+                                                                .position(|o| *o == current)
+                                                                .unwrap_or(0);
+                                                            let new_idx =
+                                                                (idx + 1) % def.options.len();
+                                                            resolved.set_custom(
+                                                                &def.id,
+                                                                SettingValue::Text(
+                                                                    def.options[new_idx].clone(),
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1532,6 +1971,27 @@ impl ApplicationHandler for App {
                     if let Some(tb) = &self.active_text_box {
                         if let Some(font) = &self.bitmap_font {
                             tb.render(renderer, font, self.ui_tex, 980.0);
+                        }
+                    }
+
+                    // Options menu
+                    if self.mode == InteractionMode::OptionsMenu {
+                        if let (Some(ref ctx), Some(ref resolved)) =
+                            (&self.project_ctx, &self.resolved_settings)
+                        {
+                            if let Some(font) = &self.bitmap_font {
+                                draw_options_menu(
+                                    renderer,
+                                    font,
+                                    self.ui_tex,
+                                    self.menu_overlay_tex,
+                                    self.menu_panel_tex,
+                                    self.options_tab,
+                                    resolved,
+                                    ctx.custom_settings(),
+                                    ctx.menu_theme(),
+                                );
+                            }
                         }
                     }
 
