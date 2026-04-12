@@ -1,4 +1,5 @@
 use virelai_inventory::item::{ItemDef, ItemFile, ItemCombination, ItemUseOn};
+use virelai_inventory::registry::ItemRegistry;
 
 const SAMPLE_ITEM: &str = r#"
 [item]
@@ -88,4 +89,94 @@ text = "You read the inscription through the lens."
     let item_file: ItemFile = toml::from_str(toml_str).expect("Failed to parse TOML");
     assert!(!item_file.use_on[0].removes_item);
     assert!(item_file.use_on[0].sets.is_empty());
+}
+
+const KEY_TOML: &str = r#"
+[item]
+id = "rusty_key"
+name = "Rusty Key"
+description = "An old, rusty key."
+icon = "rusty_key.png"
+
+[[combinations]]
+with = "oil_can"
+result = "oiled_key"
+text = "You oil the rusty key."
+
+[[use_on]]
+hotspot = "locked_chest"
+text = "You unlock the chest!"
+sets = ["chest_opened"]
+removes_item = true
+"#;
+
+const OIL_TOML: &str = r#"
+[item]
+id = "oil_can"
+name = "Oil Can"
+description = "A small can of oil."
+icon = "oil_can.png"
+"#;
+
+#[test]
+fn registry_load_and_get() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    let item = registry.get("rusty_key");
+    assert!(item.is_some());
+    assert_eq!(item.unwrap().name, "Rusty Key");
+}
+
+#[test]
+fn registry_get_missing_returns_none() {
+    let registry = ItemRegistry::new();
+    assert!(registry.get("nonexistent").is_none());
+}
+
+#[test]
+fn registry_find_combination_forward() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    registry.load_from_toml(OIL_TOML).unwrap();
+    // rusty_key + oil_can
+    let combo = registry.find_combination("rusty_key", "oil_can");
+    assert!(combo.is_some());
+    assert_eq!(combo.unwrap().result, "oiled_key");
+}
+
+#[test]
+fn registry_find_combination_reverse() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    registry.load_from_toml(OIL_TOML).unwrap();
+    // oil_can + rusty_key (reversed order)
+    let combo = registry.find_combination("oil_can", "rusty_key");
+    assert!(combo.is_some());
+    assert_eq!(combo.unwrap().result, "oiled_key");
+}
+
+#[test]
+fn registry_find_combination_no_match() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    let combo = registry.find_combination("rusty_key", "apple");
+    assert!(combo.is_none());
+}
+
+#[test]
+fn registry_find_use_on() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    let use_on = registry.find_use_on("rusty_key", "locked_chest");
+    assert!(use_on.is_some());
+    assert_eq!(use_on.unwrap().text, "You unlock the chest!");
+    assert!(use_on.unwrap().removes_item);
+}
+
+#[test]
+fn registry_find_use_on_no_match() {
+    let mut registry = ItemRegistry::new();
+    registry.load_from_toml(KEY_TOML).unwrap();
+    let use_on = registry.find_use_on("rusty_key", "door");
+    assert!(use_on.is_none());
 }
