@@ -1,0 +1,39 @@
+[meta]
+character_id = "innkeeper"
+portrait = "innkeeper_portrait.png"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Welcome to the tavern, stranger!"
+next = "greeting_choices"
+sets = []
+
+[[nodes]]
+id = "greeting_choices"
+type = "choice"
+text = "What'll it be?"
+choices = [
+    { text = "Tell me about the ship", next = "ship_talk" },
+    { text = "I need a room", next = "room_talk", requires = ["has_coin"] },
+    { text = "Goodbye", next = "goodbye" },
+]
+
+[[nodes]]
+id = "ship_talk"
+type = "say"
+text = "Aye, a fine vessel she was. Sailed all the way from the eastern isles before she ran aground."
+next = "greeting_choices"
+sets = ["talked_about_ship"]
+
+[[nodes]]
+id = "room_talk"
+type = "say"
+text = "That'll be one coin. Up the stairs, second door on the left."
+next = "goodbye"
+sets = ["has_room"]
+
+[[nodes]]
+id = "goodbye"
+type = "say"
+text = "Safe travels!"

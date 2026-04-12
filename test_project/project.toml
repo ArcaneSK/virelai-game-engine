@@ -1,0 +1,27 @@
+[project]
+name = "Virelai Test Game"
+version = "0.1.0"
+start_room = "tavern"
+
+[display]
+width = 1280
+height = 720
+
+[paths]
+rooms = "data/rooms"
+dialogs = "dialogs"
+items = "data/items"
+
+[[custom_settings]]
+id = "text_speed"
+name = "Text Speed"
+type = "slider"
+min = 1
+max = 10
+default = "5"
+
+[[custom_settings]]
+id = "subtitles"
+name = "Subtitles"
+type = "toggle"
+default = "true"
