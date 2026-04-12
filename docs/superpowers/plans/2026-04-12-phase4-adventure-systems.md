@@ -1265,7 +1265,7 @@ git commit -m "feat(dialog): add DialogEngine with tree navigation and flag-filt
 
 ```rust
 // crates/virelai_inventory/tests/item_test.rs
-use virelai_inventory::item::ItemDef;
+use virelai_inventory::item::{ItemDef, ItemFile, ItemCombination, ItemUseOn};
 
 const SAMPLE_ITEM: &str = r#"
 [item]
@@ -1356,11 +1356,6 @@ text = "You read the inscription through the lens."
     assert!(!item_file.use_on[0].removes_item);
     assert!(item_file.use_on[0].sets.is_empty());
 }
-```
-
-Note: The tests reference `ItemFile` — add this import at the top:
-```rust
-use virelai_inventory::item::ItemFile;
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -3274,169 +3269,196 @@ impl App {
         }
     }
 
-    /// Draw the verb bar.
-    fn draw_verb_bar(&self, renderer: &mut Renderer, font: &BitmapFont) {
-        let verbs = [
-            (Verb::Look, "Look"),
-            (Verb::Take, "Take"),
-            (Verb::Use, "Use"),
-            (Verb::TalkTo, "Talk"),
-        ];
+}
 
-        // Bar background
-        renderer.draw(DrawCommand {
-            texture_index: self.ui_tex,
-            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-            position: Vector2::new(0.0, VERB_BAR_Y),
-            size: Vector2::new(1280.0, VERB_BAR_HEIGHT),
-            depth: 950.0,
-            scroll_factor: 0.0,
-        });
+// ── Free-standing draw helpers ─────────────────────────────────────────────
+// These are free functions (not methods on App) so that they can borrow
+// individual fields without conflicting with the `&mut self.renderer` borrow.
 
-        for (i, (verb, label)) in verbs.iter().enumerate() {
-            let bx = i as f32 * VERB_BTN_WIDTH;
-            let is_active = self.verb_state.active_verb == *verb;
+/// Draw the verb bar.
+fn draw_verb_bar(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    verb_state: &VerbState,
+    ui_tex: usize,
+) {
+    let verbs = [
+        (Verb::Look, "Look"),
+        (Verb::Take, "Take"),
+        (Verb::Use, "Use"),
+        (Verb::TalkTo, "Talk"),
+    ];
 
-            // Button highlight
-            if is_active {
-                renderer.draw(DrawCommand {
-                    texture_index: self.ui_tex,
-                    src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    position: Vector2::new(bx + 2.0, VERB_BAR_Y + 2.0),
-                    size: Vector2::new(VERB_BTN_WIDTH - 4.0, VERB_BAR_HEIGHT - 4.0),
-                    depth: 951.0,
-                    scroll_factor: 0.0,
-                });
-            }
+    // Bar background
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(0.0, VERB_BAR_Y),
+        size: Vector2::new(1280.0, VERB_BAR_HEIGHT),
+        depth: 950.0,
+        scroll_factor: 0.0,
+    });
 
-            font.draw_text(
-                renderer,
-                label,
-                Vector2::new(bx + 10.0, VERB_BAR_Y + 10.0),
-                Color::WHITE,
-                FONT_SCALE,
-                952.0,
-            );
+    for (i, (verb, label)) in verbs.iter().enumerate() {
+        let bx = i as f32 * VERB_BTN_WIDTH;
+        let is_active = verb_state.active_verb == *verb;
+
+        // Button highlight
+        if is_active {
+            renderer.draw(DrawCommand {
+                texture_index: ui_tex,
+                src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                position: Vector2::new(bx + 2.0, VERB_BAR_Y + 2.0),
+                size: Vector2::new(VERB_BTN_WIDTH - 4.0, VERB_BAR_HEIGHT - 4.0),
+                depth: 951.0,
+                scroll_factor: 0.0,
+            });
         }
 
-        // Items button
-        let items_x = 4.0 * VERB_BTN_WIDTH;
         font.draw_text(
             renderer,
-            "Items",
-            Vector2::new(items_x + 10.0, VERB_BAR_Y + 10.0),
+            label,
+            Vector2::new(bx + 10.0, VERB_BAR_Y + 10.0),
             Color::WHITE,
             FONT_SCALE,
             952.0,
         );
     }
 
-    /// Draw the verb coin.
-    fn draw_verb_coin(&self, renderer: &mut Renderer, font: &BitmapFont) {
-        let cx = self.verb_state.coin_position.x;
-        let cy = self.verb_state.coin_position.y;
+    // Items button
+    let items_x = 4.0 * VERB_BTN_WIDTH;
+    font.draw_text(
+        renderer,
+        "Items",
+        Vector2::new(items_x + 10.0, VERB_BAR_Y + 10.0),
+        Color::WHITE,
+        FONT_SCALE,
+        952.0,
+    );
+}
 
-        // Background circle (approximated with a square)
+/// Draw the verb coin.
+fn draw_verb_coin(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    verb_state: &VerbState,
+    ui_tex: usize,
+) {
+    let cx = verb_state.coin_position.x;
+    let cy = verb_state.coin_position.y;
+
+    // Background circle (approximated with a square)
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(cx - VERB_COIN_RADIUS, cy - VERB_COIN_RADIUS),
+        size: Vector2::new(VERB_COIN_RADIUS * 2.0, VERB_COIN_RADIUS * 2.0),
+        depth: 970.0,
+        scroll_factor: 0.0,
+    });
+
+    // Labels in diamond arrangement
+    let offset = 40.0;
+    font.draw_text(renderer, "Look", Vector2::new(cx - 16.0, cy - offset - 8.0), Color::WHITE, FONT_SCALE, 971.0);
+    font.draw_text(renderer, "Take", Vector2::new(cx - offset - 24.0, cy - 8.0), Color::WHITE, FONT_SCALE, 971.0);
+    font.draw_text(renderer, "Use", Vector2::new(cx + offset - 8.0, cy - 8.0), Color::WHITE, FONT_SCALE, 971.0);
+    font.draw_text(renderer, "Talk", Vector2::new(cx - 16.0, cy + offset - 8.0), Color::WHITE, FONT_SCALE, 971.0);
+}
+
+/// Draw the inventory panel.
+fn draw_inventory_panel(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    inventory: &Inventory,
+    item_registry: &ItemRegistry,
+    inv_selected_slot: Option<usize>,
+    ui_tex: usize,
+) {
+    // Panel background
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(INV_PANEL_X, INV_PANEL_Y),
+        size: Vector2::new(INV_PANEL_W, INV_PANEL_H),
+        depth: 960.0,
+        scroll_factor: 0.0,
+    });
+
+    // Header
+    font.draw_text(
+        renderer,
+        "Inventory",
+        Vector2::new(INV_PANEL_X + 10.0, INV_PANEL_Y + 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        961.0,
+    );
+
+    let items = inventory.items();
+    let start_x = INV_PANEL_X + INV_SLOT_PAD;
+    let start_y = INV_PANEL_Y + 30.0 + INV_SLOT_PAD;
+
+    for (i, item_id) in items.iter().enumerate() {
+        let col = i % INV_COLS;
+        let row = i / INV_COLS;
+        let sx = start_x + col as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+        let sy = start_y + row as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+
+        let is_selected = inv_selected_slot == Some(i);
+
+        // Slot background (brighter if selected)
         renderer.draw(DrawCommand {
-            texture_index: self.ui_tex,
+            texture_index: ui_tex,
             src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-            position: Vector2::new(cx - VERB_COIN_RADIUS, cy - VERB_COIN_RADIUS),
-            size: Vector2::new(VERB_COIN_RADIUS * 2.0, VERB_COIN_RADIUS * 2.0),
-            depth: 970.0,
+            position: Vector2::new(sx, sy),
+            size: Vector2::new(INV_SLOT_SIZE, INV_SLOT_SIZE),
+            depth: if is_selected { 962.0 } else { 961.5 },
             scroll_factor: 0.0,
         });
 
-        // Labels in diamond arrangement
-        let offset = 40.0;
-        font.draw_text(renderer, "Look", Vector2::new(cx - 16.0, cy - offset - 8.0), Color::WHITE, FONT_SCALE, 971.0);
-        font.draw_text(renderer, "Take", Vector2::new(cx - offset - 24.0, cy - 8.0), Color::WHITE, FONT_SCALE, 971.0);
-        font.draw_text(renderer, "Use", Vector2::new(cx + offset - 8.0, cy - 8.0), Color::WHITE, FONT_SCALE, 971.0);
-        font.draw_text(renderer, "Talk", Vector2::new(cx - 16.0, cy + offset - 8.0), Color::WHITE, FONT_SCALE, 971.0);
-    }
-
-    /// Draw the inventory panel.
-    fn draw_inventory_panel(&self, renderer: &mut Renderer, font: &BitmapFont) {
-        // Panel background
-        renderer.draw(DrawCommand {
-            texture_index: self.ui_tex,
-            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-            position: Vector2::new(INV_PANEL_X, INV_PANEL_Y),
-            size: Vector2::new(INV_PANEL_W, INV_PANEL_H),
-            depth: 960.0,
-            scroll_factor: 0.0,
-        });
-
-        // Header
+        // Item name
+        let name = item_registry.get(item_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "???".to_string());
+        // Truncate name to fit slot
+        let display_name: String = name.chars().take(8).collect();
         font.draw_text(
             renderer,
-            "Inventory",
-            Vector2::new(INV_PANEL_X + 10.0, INV_PANEL_Y + 8.0),
+            &display_name,
+            Vector2::new(sx + 4.0, sy + INV_SLOT_SIZE / 2.0 - 8.0),
             Color::WHITE,
-            FONT_SCALE,
-            961.0,
+            1.5,
+            963.0,
         );
-
-        let items = self.inventory.items();
-        let start_x = INV_PANEL_X + INV_SLOT_PAD;
-        let start_y = INV_PANEL_Y + 30.0 + INV_SLOT_PAD;
-
-        for (i, item_id) in items.iter().enumerate() {
-            let col = i % INV_COLS;
-            let row = i / INV_COLS;
-            let sx = start_x + col as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
-            let sy = start_y + row as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
-
-            let is_selected = self.inv_selected_slot == Some(i);
-
-            // Slot background (brighter if selected)
-            renderer.draw(DrawCommand {
-                texture_index: self.ui_tex,
-                src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-                position: Vector2::new(sx, sy),
-                size: Vector2::new(INV_SLOT_SIZE, INV_SLOT_SIZE),
-                depth: if is_selected { 962.0 } else { 961.5 },
-                scroll_factor: 0.0,
-            });
-
-            // Item name
-            let name = self.item_registry.get(item_id)
-                .map(|d| d.name.clone())
-                .unwrap_or_else(|| "???".to_string());
-            // Truncate name to fit slot
-            let display_name: String = name.chars().take(8).collect();
-            font.draw_text(
-                renderer,
-                &display_name,
-                Vector2::new(sx + 4.0, sy + INV_SLOT_SIZE / 2.0 - 8.0),
-                Color::WHITE,
-                1.5,
-                963.0,
-            );
-        }
     }
+}
 
-    /// Draw the cursor verb indicator dot.
-    fn draw_cursor_indicator(&self, renderer: &mut Renderer, screen_mouse: Vector2) {
-        let color_data = match self.verb_state.active_verb {
-            Verb::Look => (80, 80, 255, 200),    // Blue
-            Verb::Take => (80, 255, 80, 200),     // Green
-            Verb::Use => (255, 255, 80, 200),     // Yellow
-            Verb::TalkTo => (255, 255, 255, 200),  // White
-        };
-        // Draw a small 6x6 dot at the cursor position using the UI texture
-        renderer.draw(DrawCommand {
-            texture_index: self.ui_tex,
-            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-            position: Vector2::new(screen_mouse.x - 3.0, screen_mouse.y - 3.0),
-            size: Vector2::new(6.0, 6.0),
-            depth: 999.0,
-            scroll_factor: 0.0,
-        });
-        // Note: The dot color is currently white because we use a white 1x1 texture.
-        // Color tinting will be added in a future phase when the renderer supports it.
-        // For now, we log the intended color for debugging.
-        let _ = color_data; // suppress unused warning
-    }
+/// Draw the cursor verb indicator dot.
+fn draw_cursor_indicator(
+    renderer: &mut Renderer,
+    verb_state: &VerbState,
+    screen_mouse: Vector2,
+    ui_tex: usize,
+) {
+    let color_data = match verb_state.active_verb {
+        Verb::Look => (80, 80, 255, 200),    // Blue
+        Verb::Take => (80, 255, 80, 200),     // Green
+        Verb::Use => (255, 255, 80, 200),     // Yellow
+        Verb::TalkTo => (255, 255, 255, 200),  // White
+    };
+    // Draw a small 6x6 dot at the cursor position using the UI texture
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(screen_mouse.x - 3.0, screen_mouse.y - 3.0),
+        size: Vector2::new(6.0, 6.0),
+        depth: 999.0,
+        scroll_factor: 0.0,
+    });
+    // Note: The dot color is currently white because we use a white 1x1 texture.
+    // Color tinting will be added in a future phase when the renderer supports it.
+    // For now, we log the intended color for debugging.
+    let _ = color_data; // suppress unused warning
 }
 
 enum VerbBarAction {
@@ -3804,20 +3826,27 @@ impl ApplicationHandler for App {
 
                     // Verb bar
                     if let Some(font) = &self.bitmap_font {
-                        self.draw_verb_bar(renderer, font);
+                        draw_verb_bar(renderer, font, &self.verb_state, self.ui_tex);
                     }
 
                     // Verb coin
                     if self.mode == InteractionMode::VerbCoin {
                         if let Some(font) = &self.bitmap_font {
-                            self.draw_verb_coin(renderer, font);
+                            draw_verb_coin(renderer, font, &self.verb_state, self.ui_tex);
                         }
                     }
 
                     // Inventory panel
                     if self.mode == InteractionMode::InventoryPanel {
                         if let Some(font) = &self.bitmap_font {
-                            self.draw_inventory_panel(renderer, font);
+                            draw_inventory_panel(
+                                renderer,
+                                font,
+                                &self.inventory,
+                                &self.item_registry,
+                                self.inv_selected_slot,
+                                self.ui_tex,
+                            );
                         }
                     }
 
@@ -3830,7 +3859,7 @@ impl ApplicationHandler for App {
 
                     // Cursor indicator
                     if self.mode == InteractionMode::Explore {
-                        self.draw_cursor_indicator(renderer, screen_mouse);
+                        draw_cursor_indicator(renderer, &self.verb_state, screen_mouse, self.ui_tex);
                     }
 
                     // Selected item indicator near cursor
