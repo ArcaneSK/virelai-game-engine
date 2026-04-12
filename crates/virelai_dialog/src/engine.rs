@@ -38,6 +38,10 @@ impl DialogEngine {
         self.dialogs.get(character_id).and_then(|file| file.find_node(node_id))
     }
 
+    pub fn get_dialog_file(&self, character_id: &str) -> Option<&DialogFile> {
+        self.dialogs.get(character_id)
+    }
+
     pub fn available_choices<'a>(
         &self,
         node: &'a DialogNode,
@@ -69,7 +73,7 @@ impl DialogState {
         };
 
         let next_id = match node.node_type {
-            NodeType::Say => node.next.clone(),
+            NodeType::Say | NodeType::Ai => node.next.clone(),
             NodeType::Choice => node.choices.get(choice_index).map(|c| c.next.clone()),
         };
 

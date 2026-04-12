@@ -756,7 +756,7 @@ impl App {
         if let Some(node) = node {
             self.event_bus.emit(EngineEvent::DialogNodeReached {
                 node_id: node.id.clone(),
-                text: node.text.clone(),
+                text: node.text.clone().unwrap_or_default(),
             });
 
             // Apply flag sets
@@ -772,7 +772,7 @@ impl App {
                 NodeType::Say => {
                     let tb = TextBox::new(
                         Rect::new(140.0, 480.0, 1000.0, 140.0),
-                        &node.text,
+                        node.text.as_deref().unwrap_or(""),
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
@@ -791,8 +791,20 @@ impl App {
                         available.iter().map(|(_, c)| c.text.clone()).collect();
                     let tb = TextBox::with_choices(
                         Rect::new(140.0, 350.0, 1000.0, 280.0),
-                        &node.text,
+                        node.text.as_deref().unwrap_or(""),
                         &choice_texts,
+                        FONT_SCALE,
+                    );
+                    self.active_text_box = Some(tb);
+                }
+                NodeType::Ai => {
+                    // AI node: show fallback text if available, otherwise empty
+                    let display_text = node.fallback.as_deref()
+                        .or(node.text.as_deref())
+                        .unwrap_or("");
+                    let tb = TextBox::new(
+                        Rect::new(140.0, 480.0, 1000.0, 140.0),
+                        display_text,
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
@@ -819,7 +831,7 @@ impl App {
             .map(|n| n.node_type);
 
         match node_type {
-            Some(NodeType::Say) => {
+            Some(NodeType::Say) | Some(NodeType::Ai) => {
                 // Click to advance
                 if let Some(ds) = &mut self.dialog_state {
                     ds.advance(0, &self.dialog_engine);
