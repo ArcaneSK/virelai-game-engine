@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use crate::config::{
-    ProjectConfig, DisplayConfig, AudioConfig,
+    AIConfig, ProjectConfig, DisplayConfig, AudioConfig,
     MenuTheme, CustomSettingDef, BuildConfig,
 };
 
@@ -97,6 +97,10 @@ impl ProjectContext {
         &self.config.build
     }
 
+    pub fn ai_config(&self) -> &AIConfig {
+        &self.config.ai
+    }
+
     pub fn project_name(&self) -> &str {
         &self.config.project.name
     }
@@ -130,6 +134,7 @@ mod tests {
             menu_theme: MenuTheme::default(),
             custom_settings: Vec::new(),
             build: BuildConfig::default(),
+            ai: AIConfig::default(),
         };
         let root = std::env::temp_dir().join("virelai_ctx_test_resolve");
         let _ = fs::create_dir_all(&root);

@@ -11,6 +11,7 @@ members = [
     "crates/virelai_inventory",
     "crates/virelai_project",
     "crates/virelai_asset",
+    "crates/virelai_ai",
 ]
 
 [workspace.package]
@@ -30,7 +31,10 @@ virelai_dialog = { path = "crates/virelai_dialog" }
 virelai_inventory = { path = "crates/virelai_inventory" }
 virelai_project = { path = "crates/virelai_project" }
 virelai_asset = { path = "crates/virelai_asset" }
+virelai_ai = { path = "crates/virelai_ai" }
 toml = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
 notify = { version = "7", default-features = false, features = ["macos_kqueue"] }
 zstd = "0.13"
 clap = { version = "4", features = ["derive"] }
@@ -60,6 +64,7 @@ virelai_dialog = { workspace = true }
 virelai_inventory = { workspace = true }
 virelai_project = { workspace = true }
 virelai_asset = { workspace = true }
+virelai_ai = { workspace = true }
 toml = { workspace = true }
 clap = { workspace = true }
 winit = "0.30"

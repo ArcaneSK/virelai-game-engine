@@ -129,3 +129,39 @@ fn defaults_work_for_all_sections() {
     assert!(config.menu_theme.font_glyph_width.is_none());
     assert!(config.menu_theme.font_glyph_height.is_none());
 }
+
+#[test]
+fn parse_ai_config_section() {
+    let toml_str = r#"
+[project]
+name = "AI Game"
+
+[ai]
+enabled = true
+base_url = "https://api.example.com/v1"
+model = "gpt-4o"
+api_key_env = "MY_API_KEY"
+timeout_secs = 10
+max_tokens = 400
+"#;
+    let config: ProjectConfig = toml::from_str(toml_str).expect("Failed to parse ai config");
+    assert!(config.ai.enabled);
+    assert_eq!(config.ai.base_url, "https://api.example.com/v1");
+    assert_eq!(config.ai.model, "gpt-4o");
+    assert_eq!(config.ai.api_key_env, "MY_API_KEY");
+    assert_eq!(config.ai.timeout_secs, 10);
+    assert_eq!(config.ai.max_tokens, 400);
+}
+
+#[test]
+fn ai_config_defaults_without_section() {
+    let toml_str = "[project]\nname = \"No AI\"";
+    let config: ProjectConfig = toml::from_str(toml_str).expect("Failed to parse config");
+    // AI is disabled by default
+    assert!(!config.ai.enabled);
+    assert_eq!(config.ai.base_url, "https://api.openai.com/v1");
+    assert_eq!(config.ai.model, "gpt-4-turbo");
+    assert_eq!(config.ai.api_key_env, "OPENAI_API_KEY");
+    assert_eq!(config.ai.timeout_secs, 5);
+    assert_eq!(config.ai.max_tokens, 200);
+}

@@ -61,7 +61,7 @@ fn say_node_has_correct_type() {
     let greeting = &dialog.nodes[0];
     assert_eq!(greeting.id, "greeting");
     assert_eq!(greeting.node_type, NodeType::Say);
-    assert_eq!(greeting.text, "Welcome to the tavern, stranger!");
+    assert_eq!(greeting.text.as_deref(), Some("Welcome to the tavern, stranger!"));
     assert_eq!(greeting.next.as_deref(), Some("greeting_choices"));
 }
 
@@ -186,7 +186,7 @@ fn engine_get_node() {
     engine.load_from_toml(ENGINE_DIALOG).unwrap();
     let node = engine.get_node("innkeeper", "greeting");
     assert!(node.is_some());
-    assert_eq!(node.unwrap().text, "Welcome to the tavern!");
+    assert_eq!(node.unwrap().text.as_deref(), Some("Welcome to the tavern!"));
 }
 
 #[test]
@@ -246,4 +246,135 @@ fn get_sets_from_node() {
     engine.load_from_toml(ENGINE_DIALOG).unwrap();
     let node = engine.get_node("innkeeper", "ship_talk").unwrap();
     assert_eq!(node.sets, vec!["talked_about_ship".to_string()]);
+}
+
+#[test]
+fn parse_ai_profile() {
+    let toml = r#"
+[meta]
+character_id = "innkeeper"
+
+[ai_profile]
+personality = "Grizzled innkeeper"
+speech_style = "Direct and plain"
+knowledge = ["local legends", "ship routes"]
+secrets = ["knows where treasure is"]
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Hello!"
+"#;
+    let file = DialogFile::from_toml(toml).unwrap();
+    let profile = file.ai_profile.unwrap();
+    assert_eq!(profile.personality, "Grizzled innkeeper");
+    assert_eq!(profile.speech_style, "Direct and plain");
+    assert_eq!(profile.knowledge, vec!["local legends", "ship routes"]);
+    assert_eq!(profile.secrets, vec!["knows where treasure is"]);
+}
+
+#[test]
+fn parse_without_ai_profile_backward_compat() {
+    let toml = r#"
+[meta]
+character_id = "npc"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Hello!"
+"#;
+    let file = DialogFile::from_toml(toml).unwrap();
+    assert!(file.ai_profile.is_none());
+}
+
+#[test]
+fn parse_ai_node_type() {
+    let toml = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "ai_response"
+type = "ai"
+fallback = "The seas are rough."
+constraints = "Keep under 100 words."
+enabled = true
+next = "greeting"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Hello!"
+"#;
+    let file = DialogFile::from_toml(toml).unwrap();
+    let ai_node = file.find_node("ai_response").unwrap();
+    assert_eq!(ai_node.node_type, NodeType::Ai);
+    assert!(ai_node.text.is_none());
+    assert_eq!(ai_node.fallback.as_deref(), Some("The seas are rough."));
+    assert_eq!(ai_node.constraints.as_deref(), Some("Keep under 100 words."));
+    assert!(ai_node.enabled);
+}
+
+#[test]
+fn ai_node_defaults() {
+    let toml = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "ai_response"
+type = "ai"
+next = "end"
+
+[[nodes]]
+id = "end"
+type = "say"
+text = "Goodbye."
+"#;
+    let file = DialogFile::from_toml(toml).unwrap();
+    let ai_node = file.find_node("ai_response").unwrap();
+    assert_eq!(ai_node.node_type, NodeType::Ai);
+    assert!(ai_node.text.is_none());
+    assert!(ai_node.fallback.is_none());
+    assert!(ai_node.constraints.is_none());
+    assert!(ai_node.enabled); // default true
+}
+
+#[test]
+fn advance_through_ai_node() {
+    // Create a dialog with: say -> ai -> say
+    let toml_str = r#"
+[meta]
+character_id = "test_npc"
+
+[[nodes]]
+id = "start"
+type = "say"
+text = "Hello"
+next = "ai_node"
+
+[[nodes]]
+id = "ai_node"
+type = "ai"
+fallback = "Fallback text"
+next = "end"
+
+[[nodes]]
+id = "end"
+type = "say"
+text = "Goodbye"
+"#;
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(toml_str).unwrap();
+    let mut state = engine.start_dialog("test_npc", "start").unwrap();
+
+    state.advance(0, &engine); // start -> ai_node
+    assert_eq!(state.current_node_id, "ai_node");
+
+    state.advance(0, &engine); // ai_node -> end
+    assert_eq!(state.current_node_id, "end");
+
+    state.advance(0, &engine); // end -> finished
+    assert!(state.finished);
 }

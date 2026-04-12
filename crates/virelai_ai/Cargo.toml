@@ -1,0 +1,14 @@
+[package]
+name = "virelai_ai"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

@@ -45,6 +45,10 @@ pub enum EngineEvent {
     VerbChanged { verb: Verb },
     /// An asset was hot-reloaded.
     AssetReloaded { path: String, asset_type: ReloadedAssetType },
+    /// AI dialog generation started for a node.
+    AIGenerationStarted { node_id: String },
+    /// AI dialog generation failed (timeout, constraint violation, network error).
+    AIGenerationFailed { node_id: String, reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

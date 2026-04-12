@@ -30,6 +30,9 @@ enum Commands {
     },
 }
 
+use std::sync::mpsc;
+
+use virelai_ai::{AIContext, DialogTurn, HttpBackend, generate_response};
 use virelai_asset::catalog::{AssetCatalog, AssetType};
 use virelai_asset::watcher::FileWatcher;
 use virelai_project::config::MenuTheme;
@@ -140,6 +143,20 @@ struct PendingAction {
     verb: Verb,
 }
 
+/// Request sent from the main thread to the AI worker thread.
+struct AIGenerationRequest {
+    node_id: String,
+    context: AIContext,
+    max_tokens: u32,
+}
+
+/// Response sent from the AI worker thread back to the main thread.
+struct AIGenerationResponse {
+    #[allow(dead_code)]
+    node_id: String,
+    result: Result<String, virelai_ai::AIError>,
+}
+
 // -- Texture helpers ---------------------------------------------------------
 
 fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
@@ -214,6 +231,16 @@ struct App {
     // Dialog
     dialog_engine: DialogEngine,
     dialog_state: Option<DialogState>,
+
+    // AI dialog
+    ai_request_tx: Option<mpsc::Sender<AIGenerationRequest>>,
+    ai_response_rx: Option<mpsc::Receiver<AIGenerationResponse>>,
+    waiting_for_ai: bool,
+    ai_wait_start: Option<Instant>,
+    ai_timeout_secs: u32,
+    ai_max_tokens: u32,
+    ai_config_enabled: bool,
+    conversation_history: Vec<DialogTurn>,
 
     // Inventory
     item_registry: ItemRegistry,
@@ -355,6 +382,14 @@ impl App {
             verb_state: VerbState::new(),
             dialog_engine,
             dialog_state: None,
+            ai_request_tx: None,
+            ai_response_rx: None,
+            waiting_for_ai: false,
+            ai_wait_start: None,
+            ai_timeout_secs: 5,
+            ai_max_tokens: 200,
+            ai_config_enabled: false,
+            conversation_history: Vec::new(),
             item_registry,
             inventory: Inventory::new(),
             selected_item: None,
@@ -718,6 +753,127 @@ impl App {
         self.mode = InteractionMode::ShowText;
     }
 
+    /// Push a dialog turn to conversation history, skipping if it duplicates the last entry.
+    fn push_conversation_turn(&mut self, speaker: String, text: String) {
+        let dominated = matches!(
+            self.conversation_history.last(),
+            Some(last) if last.speaker == speaker && last.text == text
+        );
+        if !dominated {
+            self.conversation_history.push(DialogTurn { speaker, text });
+        }
+    }
+
+    /// Send an AI generation request to the worker thread.
+    /// Takes individual fields instead of &DialogNode to avoid borrow checker conflicts.
+    fn send_ai_request(&mut self, node_id: String, node_constraints: Option<String>) {
+        let character_id = match &self.dialog_state {
+            Some(s) => s.character_id.clone(),
+            None => return,
+        };
+
+        // Get AI profile from the dialog file
+        let dialog_file = self.dialog_engine.get_dialog_file(&character_id);
+        let (personality, speech_style, knowledge, secrets) = match dialog_file {
+            Some(file) => match &file.ai_profile {
+                Some(profile) => (
+                    profile.personality.clone(),
+                    profile.speech_style.clone(),
+                    profile.knowledge.clone(),
+                    profile.secrets.clone(),
+                ),
+                None => (String::new(), String::new(), vec![], vec![]),
+            },
+            None => (String::new(), String::new(), vec![], vec![]),
+        };
+
+        let context = AIContext {
+            character_id,
+            personality,
+            speech_style,
+            knowledge,
+            secrets,
+            conversation_history: self.conversation_history.clone(),
+            game_flags: self.flags.all_flags().clone(),
+            player_inventory: self.inventory.items().to_vec(),
+            node_constraints,
+        };
+
+        if let Some(ref tx) = self.ai_request_tx {
+            let _ = tx.send(AIGenerationRequest {
+                node_id: node_id.clone(),
+                context,
+                max_tokens: self.ai_max_tokens,
+            });
+            self.waiting_for_ai = true;
+            self.ai_wait_start = Some(Instant::now());
+            self.event_bus.emit(EngineEvent::AIGenerationStarted {
+                node_id,
+            });
+        }
+    }
+
+    fn handle_ai_success(&mut self, text: &str) {
+        self.waiting_for_ai = false;
+        self.ai_wait_start = None;
+
+        // Extract state data before mutable borrows
+        let (char_id, node_id) = match &self.dialog_state {
+            Some(s) => (s.character_id.clone(), s.current_node_id.clone()),
+            None => return,
+        };
+
+        // Add to conversation history (dedup guard)
+        self.push_conversation_turn(char_id, text.to_string());
+
+        // Display the generated text
+        let tb = TextBox::new(
+            Rect::new(140.0, 480.0, 1000.0, 140.0),
+            text,
+            FONT_SCALE,
+        );
+        self.active_text_box = Some(tb);
+
+        // Emit DialogNodeReached with the generated text
+        self.event_bus.emit(EngineEvent::DialogNodeReached {
+            node_id,
+            text: text.to_string(),
+        });
+    }
+
+    fn handle_ai_failure(&mut self, reason: &str) {
+        self.waiting_for_ai = false;
+        self.ai_wait_start = None;
+
+        // Extract state data before mutable borrows
+        let (char_id, node_id) = match &self.dialog_state {
+            Some(s) => (s.character_id.clone(), s.current_node_id.clone()),
+            None => return,
+        };
+
+        // Get fallback text from the current node
+        let fallback = self.dialog_engine
+            .get_node(&char_id, &node_id)
+            .and_then(|node| node.fallback.clone());
+        let text = fallback.unwrap_or_else(|| "...".to_string());
+
+        // Add to conversation history (dedup guard)
+        self.push_conversation_turn(char_id, text.clone());
+
+        self.event_bus.emit(EngineEvent::AIGenerationFailed {
+            node_id,
+            reason: reason.to_string(),
+        });
+
+        // Display fallback
+        let tb = TextBox::new(
+            Rect::new(140.0, 480.0, 1000.0, 140.0),
+            &text,
+            FONT_SCALE,
+        );
+        self.active_text_box = Some(tb);
+    }
+
     fn start_dialog(&mut self, character_id: &str) {
         if let Some(state) = self.dialog_engine.start_dialog(character_id, "greeting") {
             self.event_bus.emit(EngineEvent::DialogStarted {
@@ -744,6 +900,7 @@ impl App {
             });
             self.dialog_state = None;
             self.active_text_box = None;
+            self.conversation_history.clear();
             self.mode = InteractionMode::Explore;
             return;
         }
@@ -756,7 +913,7 @@ impl App {
         if let Some(node) = node {
             self.event_bus.emit(EngineEvent::DialogNodeReached {
                 node_id: node.id.clone(),
-                text: node.text.clone(),
+                text: node.text.clone().unwrap_or_default(),
             });
 
             // Apply flag sets
@@ -770,9 +927,15 @@ impl App {
 
             match node.node_type {
                 NodeType::Say => {
+                    let text = node.text.as_deref().unwrap_or("");
+                    // Track in conversation history (dedup guard)
+                    if let Some(ref state) = self.dialog_state {
+                        let char_id = state.character_id.clone();
+                        self.push_conversation_turn(char_id, text.to_string());
+                    }
                     let tb = TextBox::new(
                         Rect::new(140.0, 480.0, 1000.0, 140.0),
-                        &node.text,
+                        text,
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
@@ -791,11 +954,42 @@ impl App {
                         available.iter().map(|(_, c)| c.text.clone()).collect();
                     let tb = TextBox::with_choices(
                         Rect::new(140.0, 350.0, 1000.0, 280.0),
-                        &node.text,
+                        node.text.as_deref().unwrap_or(""),
                         &choice_texts,
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
+                }
+                NodeType::Ai => {
+                    if self.ai_config_enabled && node.enabled {
+                        // Trigger AI generation
+                        if !self.waiting_for_ai {
+                            let node_id = node.id.clone();
+                            let node_constraints = node.constraints.clone();
+                            self.send_ai_request(node_id, node_constraints);
+                        }
+                        // Display thinking animation placeholder
+                        let tb = TextBox::new(
+                            Rect::new(140.0, 480.0, 1000.0, 140.0),
+                            "...",
+                            FONT_SCALE,
+                        );
+                        self.active_text_box = Some(tb);
+                    } else {
+                        // AI disabled or node disabled -- use fallback
+                        let text = node.fallback.as_deref().unwrap_or("...");
+                        // Track in conversation history (dedup guard)
+                        if let Some(ref state) = self.dialog_state {
+                            let char_id = state.character_id.clone();
+                            self.push_conversation_turn(char_id, text.to_string());
+                        }
+                        let tb = TextBox::new(
+                            Rect::new(140.0, 480.0, 1000.0, 140.0),
+                            text,
+                            FONT_SCALE,
+                        );
+                        self.active_text_box = Some(tb);
+                    }
                 }
             }
         } else {
@@ -819,7 +1013,7 @@ impl App {
             .map(|n| n.node_type);
 
         match node_type {
-            Some(NodeType::Say) => {
+            Some(NodeType::Say) | Some(NodeType::Ai) => {
                 // Click to advance
                 if let Some(ds) = &mut self.dialog_state {
                     ds.advance(0, &self.dialog_engine);
@@ -837,7 +1031,9 @@ impl App {
                         if let Some(node) = node {
                             let available =
                                 self.dialog_engine.available_choices(node, &self.flags);
-                            if let Some(&(original_idx, _)) = available.get(display_idx) {
+                            if let Some(&(original_idx, choice)) = available.get(display_idx) {
+                                // Track player choice in conversation history (dedup guard)
+                                self.push_conversation_turn("player".to_string(), choice.text.clone());
                                 self.event_bus.emit(EngineEvent::DialogChoiceSelected {
                                     choice_index: original_idx,
                                 });
@@ -1613,6 +1809,53 @@ impl ApplicationHandler for App {
             }
         }
 
+        // AI thread setup
+        if let Some(ref ctx) = self.project_ctx {
+            let ai_cfg = ctx.ai_config();
+            self.ai_timeout_secs = ai_cfg.timeout_secs;
+            self.ai_max_tokens = ai_cfg.max_tokens;
+            self.ai_config_enabled = ai_cfg.enabled;
+
+            if ai_cfg.enabled {
+                let api_key = std::env::var(&ai_cfg.api_key_env).ok();
+                if api_key.is_none() {
+                    log::warn!(
+                        "AI enabled but env var '{}' not set -- AI nodes will use fallback text",
+                        ai_cfg.api_key_env
+                    );
+                    self.ai_config_enabled = false;
+                } else {
+                    let base_url = ai_cfg.base_url.clone();
+                    let model = ai_cfg.model.clone();
+                    let timeout_secs = ai_cfg.timeout_secs;
+
+                    let (req_tx, req_rx) = mpsc::channel::<AIGenerationRequest>();
+                    let (resp_tx, resp_rx) = mpsc::channel::<AIGenerationResponse>();
+
+                    self.ai_request_tx = Some(req_tx);
+                    self.ai_response_rx = Some(resp_rx);
+
+                    std::thread::spawn(move || {
+                        let backend = HttpBackend::new(base_url, api_key, model, timeout_secs);
+                        while let Ok(request) = req_rx.recv() {
+                            let result = generate_response(
+                                &request.context,
+                                &backend,
+                                request.max_tokens,
+                            );
+                            let _ = resp_tx.send(AIGenerationResponse {
+                                node_id: request.node_id,
+                                result,
+                            });
+                        }
+                        log::info!("AI worker thread exiting");
+                    });
+
+                    log::info!("AI dialog worker thread started");
+                }
+            }
+        }
+
         // Set up the initial room
         self.setup_room();
 
@@ -1892,7 +2135,54 @@ impl ApplicationHandler for App {
                     }
 
                     InteractionMode::Dialog => {
-                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                        // Poll AI response
+                        if self.waiting_for_ai {
+                            // Check for timeout
+                            if let Some(start) = self.ai_wait_start {
+                                if start.elapsed().as_secs() >= self.ai_timeout_secs as u64 {
+                                    log::warn!("AI generation timed out");
+                                    self.handle_ai_failure("timeout");
+                                }
+                            }
+
+                            // Check for response (non-blocking)
+                            if self.waiting_for_ai {
+                                let response = self.ai_response_rx
+                                    .as_ref()
+                                    .and_then(|rx| rx.try_recv().ok());
+                                if let Some(response) = response {
+                                    match response.result {
+                                        Ok(text) => {
+                                            self.handle_ai_success(&text);
+                                        }
+                                        Err(err) => {
+                                            log::warn!("AI generation failed: {}", err);
+                                            self.handle_ai_failure(&err.to_string());
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Update thinking animation (cycle dots)
+                            if self.waiting_for_ai {
+                                if let Some(start) = self.ai_wait_start {
+                                    let elapsed = start.elapsed().as_millis();
+                                    let dots = match (elapsed / 500) % 3 {
+                                        0 => ".",
+                                        1 => "..",
+                                        _ => "...",
+                                    };
+                                    let tb = TextBox::new(
+                                        Rect::new(140.0, 480.0, 1000.0, 140.0),
+                                        dots,
+                                        FONT_SCALE,
+                                    );
+                                    self.active_text_box = Some(tb);
+                                }
+                            }
+                        }
+
+                        if self.input.is_mouse_pressed(MouseButton::Left) && !self.waiting_for_ai {
                             self.handle_dialog_click(screen_mouse);
                         }
                     }

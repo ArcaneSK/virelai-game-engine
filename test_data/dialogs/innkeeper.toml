@@ -2,6 +2,12 @@
 character_id = "innkeeper"
 portrait = "innkeeper_portrait.png"
 
+[ai_profile]
+personality = "Grizzled innkeeper, seen much, speaks plainly"
+speech_style = "Direct, occasional dialect, no flowery language"
+knowledge = ["local legends", "ship routes", "supplies"]
+secrets = ["knows where the treasure is hidden"]
+
 [[nodes]]
 id = "greeting"
 type = "say"
@@ -14,17 +20,27 @@ id = "greeting_choices"
 type = "choice"
 text = "What'll it be?"
 choices = [
-    { text = "Tell me about the ship", next = "ship_talk" },
+    { text = "Tell me about the ship", next = "ship_ai" },
+    { text = "Ask about the locals", next = "locals_ai" },
     { text = "I need a room", next = "room_talk", requires = ["has_coin"] },
     { text = "Goodbye", next = "goodbye" },
 ]
 
 [[nodes]]
-id = "ship_talk"
-type = "say"
-text = "Aye, a fine vessel she was. Sailed all the way from the eastern isles before she ran aground."
+id = "ship_ai"
+type = "ai"
+enabled = true
+fallback = "Aye, a fine vessel she was. Sailed all the way from the eastern isles before she ran aground."
+constraints = "Talk about ships and sailing. Keep under 80 words."
 next = "greeting_choices"
-sets = ["talked_about_ship"]
+
+[[nodes]]
+id = "locals_ai"
+type = "ai"
+enabled = true
+fallback = "The folk around here keep to themselves, mostly."
+constraints = "Gossip about locals without being mean-spirited. Keep under 80 words."
+next = "greeting_choices"
 
 [[nodes]]
 id = "room_talk"
