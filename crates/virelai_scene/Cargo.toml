@@ -1,0 +1,13 @@
+[package]
+name = "virelai_scene"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+serde.workspace = true
+ron.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

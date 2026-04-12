@@ -1,0 +1,9 @@
+[package]
+name = "virelai_audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+kira = { workspace = true }
+log.workspace = true
