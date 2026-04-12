@@ -1,0 +1,15 @@
+[package]
+name = "virelai_project"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+serde.workspace = true
+toml.workspace = true
+ron.workspace = true
+zstd.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
