@@ -6,9 +6,15 @@ use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
 use virelai_anim::state_machine::AnimationStateMachine;
 use virelai_audio::engine::AudioEngine;
-use virelai_core::events::{EngineEvent, EventBus, EventPriority, EventResult};
+use virelai_core::events::{EngineEvent, EventBus, EventPriority, EventResult, Verb};
+use virelai_core::flags::FlagStore;
 use virelai_core::{Color, Rect, Vector2};
+use virelai_dialog::dialog::NodeType;
+use virelai_dialog::engine::{DialogEngine, DialogState};
 use virelai_input::input_state::{InputState, KeyCode, MouseButton};
+use virelai_inventory::inventory::Inventory;
+use virelai_inventory::registry::ItemRegistry;
+use virelai_render::bitmap_font::{BitmapFont, TextBox};
 use virelai_render::camera::Camera2D;
 use virelai_render::renderer::Renderer;
 use virelai_render::sprite::DrawCommand;
@@ -28,7 +34,57 @@ const PLAYER_SPEED: f32 = 200.0;
 const SPRITE_SIZE: f32 = 64.0;
 const WALK_GRID_CELL_SIZE: f32 = 8.0;
 
-// ── Texture helpers ──────────────────────────────────────────────────────────
+const VERB_BAR_HEIGHT: f32 = 40.0;
+const VERB_BAR_Y: f32 = 680.0; // 720 - 40
+const VERB_BTN_WIDTH: f32 = 100.0;
+const VERB_COIN_RADIUS: f32 = 80.0;
+
+const INV_PANEL_X: f32 = 240.0;
+const INV_PANEL_Y: f32 = 150.0;
+const INV_PANEL_W: f32 = 800.0;
+const INV_PANEL_H: f32 = 400.0;
+const INV_SLOT_SIZE: f32 = 80.0;
+const INV_SLOT_PAD: f32 = 10.0;
+const INV_COLS: usize = 8;
+
+const FONT_SCALE: f32 = 2.0;
+
+// -- Interaction State Machine -----------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InteractionMode {
+    Explore,
+    VerbCoin,
+    InventoryPanel,
+    Dialog,
+    ShowText,
+}
+
+/// Tracks verb state and coin menu.
+struct VerbState {
+    active_verb: Verb,
+    coin_visible: bool,
+    coin_position: Vector2,
+}
+
+impl VerbState {
+    fn new() -> Self {
+        Self {
+            active_verb: Verb::default(),
+            coin_visible: false,
+            coin_position: Vector2::ZERO,
+        }
+    }
+}
+
+/// Pending action after walk-to completes.
+#[derive(Clone)]
+struct PendingAction {
+    hotspot_id: String,
+    verb: Verb,
+}
+
+// -- Texture helpers ---------------------------------------------------------
 
 fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
     let pixel_count = (width * height) as usize;
@@ -42,15 +98,14 @@ fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Ve
     data
 }
 
-/// 256x64 texture: 4 colored 64x64 squares representing walk-cycle frames.
 fn make_sprite_sheet_texture() -> Vec<u8> {
     let width: u32 = 256;
     let height: u32 = 64;
     let frame_colors: [(u8, u8, u8); 4] = [
-        (220, 80, 80),  // red-ish
-        (80, 220, 80),  // green-ish
-        (80, 80, 220),  // blue-ish
-        (220, 200, 80), // yellow-ish
+        (220, 80, 80),
+        (80, 220, 80),
+        (80, 80, 220),
+        (220, 200, 80),
     ];
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for _y in 0..height {
@@ -66,7 +121,7 @@ fn make_sprite_sheet_texture() -> Vec<u8> {
     data
 }
 
-// ── App ──────────────────────────────────────────────────────────────────────
+// -- App ---------------------------------------------------------------------
 
 struct App {
     config: WindowConfig,
@@ -79,13 +134,15 @@ struct App {
 
     // Scene
     scene_manager: SceneManager,
-    #[allow(dead_code)] // Will be used when rooms have music
+    #[allow(dead_code)]
     audio_engine: Option<AudioEngine>,
+    flags: FlagStore,
 
     // Room runtime data
     walk_grid: Option<WalkGrid>,
     hotspot_map: Option<HotspotMap>,
     path_follower: Option<PathFollower>,
+    pending_action: Option<PendingAction>,
 
     // Player state
     player_pos: Vector2,
@@ -94,9 +151,28 @@ struct App {
     anim_state: AnimationStateMachine,
     sprite_sheet: SpriteSheet,
 
+    // Interaction
+    mode: InteractionMode,
+    verb_state: VerbState,
+
+    // Dialog
+    dialog_engine: DialogEngine,
+    dialog_state: Option<DialogState>,
+
+    // Inventory
+    item_registry: ItemRegistry,
+    inventory: Inventory,
+    selected_item: Option<String>,
+    inv_selected_slot: Option<usize>,
+
+    // Rendering
+    bitmap_font: Option<BitmapFont>,
+    active_text_box: Option<TextBox>,
+
     // Texture indices (set after renderer init)
     bg_tex: usize,
     sprite_tex: usize,
+    ui_tex: usize, // 1x1 white pixel for UI backgrounds
 
     // Timing
     last_time: Instant,
@@ -112,6 +188,18 @@ impl App {
                 }
                 EngineEvent::Shutdown => {
                     log::info!("Shutdown event received");
+                }
+                EngineEvent::DialogStarted { character_id } => {
+                    log::info!("Dialog started: {character_id}");
+                }
+                EngineEvent::DialogEnded { character_id } => {
+                    log::info!("Dialog ended: {character_id}");
+                }
+                EngineEvent::ItemPickedUp { item_id } => {
+                    log::info!("Picked up: {item_id}");
+                }
+                EngineEvent::VerbChanged { verb } => {
+                    log::info!("Verb: {verb}");
                 }
                 _ => {}
             }
@@ -134,7 +222,7 @@ impl App {
             scene_manager.current_room_id().unwrap_or("none"),
         );
 
-        // Audio engine (may fail gracefully)
+        // Audio engine
         let audio_engine = match AudioEngine::new() {
             Ok(ae) => Some(ae),
             Err(e) => {
@@ -143,10 +231,30 @@ impl App {
             }
         };
 
-        // Sprite sheet: 256x64 texture, 4 cells of 64x64
+        // Dialog engine -- load dialog files
+        let mut dialog_engine = DialogEngine::new();
+        if let Err(e) =
+            dialog_engine.load_file(std::path::Path::new("test_data/dialogs/innkeeper.toml"))
+        {
+            log::warn!("Failed to load innkeeper dialog: {e}");
+        }
+
+        // Item registry -- load item files
+        let mut item_registry = ItemRegistry::new();
+        if let Err(e) =
+            item_registry.load_file(std::path::Path::new("test_data/items/rusty_key.toml"))
+        {
+            log::warn!("Failed to load rusty_key item: {e}");
+        }
+        if let Err(e) =
+            item_registry.load_file(std::path::Path::new("test_data/items/oil_can.toml"))
+        {
+            log::warn!("Failed to load oil_can item: {e}");
+        }
+
+        // Sprite sheet and animations
         let sprite_sheet = SpriteSheet::from_grid(256, 64, 64, 64);
 
-        // Idle animation: single frame (frame 0), loops
         let idle_anim = Animation::new(
             vec![AnimFrame {
                 frame_index: 0,
@@ -155,13 +263,24 @@ impl App {
             true,
         );
 
-        // Walk animation: 4 frames at 0.15 s each, loops
         let walk_anim = Animation::new(
             vec![
-                AnimFrame { frame_index: 0, duration: 0.15 },
-                AnimFrame { frame_index: 1, duration: 0.15 },
-                AnimFrame { frame_index: 2, duration: 0.15 },
-                AnimFrame { frame_index: 3, duration: 0.15 },
+                AnimFrame {
+                    frame_index: 0,
+                    duration: 0.15,
+                },
+                AnimFrame {
+                    frame_index: 1,
+                    duration: 0.15,
+                },
+                AnimFrame {
+                    frame_index: 2,
+                    duration: 0.15,
+                },
+                AnimFrame {
+                    frame_index: 3,
+                    duration: 0.15,
+                },
             ],
             true,
         );
@@ -170,7 +289,6 @@ impl App {
         anim_state.add_state("idle", idle_anim);
         anim_state.add_state("walk", walk_anim);
 
-        // Player starts in the middle of the tavern floor walk area
         let player_pos = Vector2::new(640.0, 500.0);
 
         Self {
@@ -183,35 +301,46 @@ impl App {
             should_quit: false,
             scene_manager,
             audio_engine,
+            flags: FlagStore::new(),
             walk_grid: None,
             hotspot_map: None,
             path_follower: None,
+            pending_action: None,
             player_pos,
             anim_state,
             sprite_sheet,
+            mode: InteractionMode::Explore,
+            verb_state: VerbState::new(),
+            dialog_engine,
+            dialog_state: None,
+            item_registry,
+            inventory: Inventory::new(),
+            selected_item: None,
+            inv_selected_slot: None,
+            bitmap_font: None,
+            active_text_box: None,
             bg_tex: 0,
             sprite_tex: 0,
+            ui_tex: 0,
             last_time: Instant::now(),
         }
     }
 
-    /// Set up runtime data for the current room: WalkGrid, HotspotMap, bg texture.
     fn setup_room(&mut self) {
         let room = match self.scene_manager.current_room() {
             Some(r) => r,
             None => return,
         };
 
-        // Build WalkGrid from the first walk area polygon
+        // Build WalkGrid
         if let Some(wa) = room.walk_areas.first() {
             let polygon = Polygon::from_tuples(&wa.polygon);
             self.walk_grid = Some(WalkGrid::from_polygon(&polygon, WALK_GRID_CELL_SIZE));
-            log::info!("WalkGrid built from walk area '{}'", wa.id);
         } else {
             self.walk_grid = None;
         }
 
-        // Build HotspotMap from room hotspot definitions
+        // Build HotspotMap
         let hotspots: Vec<Hotspot> = room
             .hotspots
             .iter()
@@ -221,15 +350,18 @@ impl App {
                 region: Rect::new(hd.region.0, hd.region.1, hd.region.2, hd.region.3),
                 walk_to: hd.walk_to.map(|(x, y)| Vector2::new(x, y)),
                 actions: hd.actions.clone(),
+                dialog_ref: hd.dialog_ref.clone(),
+                pickup_item: hd.pickup_item.clone(),
+                visible_when: hd.visible_when.clone(),
+                interactable_when: hd.interactable_when.clone(),
             })
             .collect();
-        log::info!("HotspotMap built with {} hotspots", hotspots.len());
         self.hotspot_map = Some(HotspotMap::new(hotspots));
 
-        // Clear any active path
         self.path_follower = None;
+        self.pending_action = None;
 
-        // Create background texture from room's background_color
+        // Create background texture
         let (cr, cg, cb, ca) = room.background_color;
         let bg_data = make_solid_texture(
             64,
@@ -241,26 +373,15 @@ impl App {
         );
 
         if let Some(renderer) = &mut self.renderer {
-            // Set clear color
             renderer.set_clear_color(Color::new(cr, cg, cb, ca));
-
-            // Create bg texture
             self.bg_tex = renderer
                 .create_texture_rgba(&bg_data, 64, 64)
                 .expect("Failed to create bg texture");
         }
 
-        log::info!(
-            "Room '{}' set up (bg color: ({:.2},{:.2},{:.2},{:.2}))",
-            room.id,
-            cr,
-            cg,
-            cb,
-            ca,
-        );
+        log::info!("Room '{}' set up", room.id);
     }
 
-    /// Transition to a different room. Clears textures, rebuilds everything.
     fn transition_to_room(&mut self, target_room_id: &str, exit_id: &str) {
         log::info!(
             "Transitioning to room '{}' via exit '{}'",
@@ -268,39 +389,41 @@ impl App {
             exit_id
         );
 
-        // Clear GPU textures
         if let Some(renderer) = &mut self.renderer {
             renderer.clear_textures();
         }
 
-        // Switch room in scene manager
         if !self.scene_manager.set_current_room(target_room_id) {
             log::error!("Target room '{}' not found!", target_room_id);
             return;
         }
 
-        // Re-create sprite texture (was cleared)
+        // Re-create textures that were cleared
         let sheet_data = make_sprite_sheet_texture();
         if let Some(renderer) = &mut self.renderer {
             self.sprite_tex = renderer
                 .create_texture_rgba(&sheet_data, 256, 64)
                 .expect("Failed to re-create sprite texture");
+            // Re-create 1x1 white pixel for UI
+            let white = make_solid_texture(1, 1, 255, 255, 255, 255);
+            self.ui_tex = renderer
+                .create_texture_rgba(&white, 1, 1)
+                .expect("Failed to re-create UI texture");
         }
 
-        // Set up the new room (builds walk grid, hotspot map, bg texture)
+        // Re-create bitmap font (texture was cleared)
+        if let Some(renderer) = &mut self.renderer {
+            self.bitmap_font = Some(BitmapFont::new(renderer));
+        }
+
         self.setup_room();
 
-        // Reposition player near the opposite exit in the new room
+        // Reposition player
         if let Some(room) = self.scene_manager.current_room() {
-            // Find an exit in the new room that leads back to where we came from
-            // and place the player near it
             let mut placed = false;
             for exit in &room.exits {
-                // The opposite exit leads back to the room we just left
-                // Position player just inside the walk area near that exit
                 if exit.id != exit_id {
                     let (ex, ey, ew, eh) = exit.region;
-                    // Place player center near the exit but offset inward
                     let px = if ex < 100.0 {
                         ex + ew + 40.0
                     } else {
@@ -313,7 +436,6 @@ impl App {
                 }
             }
             if !placed {
-                // Fallback: center of first walk area
                 if let Some(wa) = room.walk_areas.first() {
                     let bb = Polygon::from_tuples(&wa.polygon).bounding_box();
                     self.player_pos = Vector2::new(
@@ -323,13 +445,638 @@ impl App {
                 }
             }
         }
+    }
 
-        log::info!(
-            "Player placed at ({:.0}, {:.0})",
-            self.player_pos.x,
-            self.player_pos.y
+    /// Check if a hotspot is visible given the current flags.
+    fn is_hotspot_visible(&self, hotspot: &Hotspot) -> bool {
+        self.flags.check_all(&hotspot.visible_when)
+    }
+
+    /// Check if a hotspot is interactable given the current flags.
+    fn is_hotspot_interactable(&self, hotspot: &Hotspot) -> bool {
+        self.flags.check_all(&hotspot.interactable_when)
+    }
+
+    /// Find the first visible hotspot at a world position.
+    fn visible_hotspot_at(&self, world_pos: Vector2) -> Option<&Hotspot> {
+        self.hotspot_map.as_ref().and_then(|hmap| {
+            hmap.hotspot_at(world_pos)
+                .filter(|hs| self.is_hotspot_visible(hs))
+        })
+    }
+
+    /// Apply a verb action to a hotspot after the player has walked there.
+    fn apply_verb_to_hotspot(&mut self, hotspot_id: &str, verb: Verb) {
+        let hotspot_data = self
+            .hotspot_map
+            .as_ref()
+            .and_then(|hmap| hmap.by_id(hotspot_id))
+            .map(|hs| {
+                (
+                    hs.actions.clone(),
+                    hs.dialog_ref.clone(),
+                    hs.pickup_item.clone(),
+                    hs.name.clone(),
+                )
+            });
+
+        let (actions, dialog_ref, pickup_item, _name) = match hotspot_data {
+            Some(d) => d,
+            None => return,
+        };
+
+        self.event_bus.emit(EngineEvent::HotspotInteracted {
+            hotspot_id: hotspot_id.to_string(),
+        });
+
+        match verb {
+            Verb::Look => {
+                let text = actions
+                    .get("look")
+                    .cloned()
+                    .unwrap_or_else(|| "Nothing special.".to_string());
+                self.show_text(&text);
+            }
+            Verb::TalkTo => {
+                if let Some(char_id) = dialog_ref {
+                    self.start_dialog(&char_id);
+                } else {
+                    let text = actions
+                        .get("talk")
+                        .cloned()
+                        .unwrap_or_else(|| "I can't talk to that.".to_string());
+                    self.show_text(&text);
+                }
+            }
+            Verb::Take => {
+                if let Some(item_id) = pickup_item {
+                    self.inventory.add(&item_id);
+                    self.event_bus.emit(EngineEvent::ItemPickedUp {
+                        item_id: item_id.clone(),
+                    });
+                    let item_name = self
+                        .item_registry
+                        .get(&item_id)
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| "???".to_string());
+                    self.show_text(&format!("Picked up: {}", item_name));
+                } else {
+                    let text = actions
+                        .get("take")
+                        .cloned()
+                        .unwrap_or_else(|| "I can't take that.".to_string());
+                    self.show_text(&text);
+                }
+            }
+            Verb::Use => {
+                if let Some(item_id) = &self.selected_item.clone() {
+                    // Use selected item on hotspot
+                    let use_result = self
+                        .item_registry
+                        .find_use_on(item_id, hotspot_id)
+                        .map(|u| (u.text.clone(), u.sets.clone(), u.removes_item));
+
+                    if let Some((text, sets, removes)) = use_result {
+                        for flag in &sets {
+                            self.flags.set(flag, true);
+                            self.event_bus.emit(EngineEvent::FlagChanged {
+                                key: flag.clone(),
+                                value: true,
+                            });
+                        }
+                        if removes {
+                            self.inventory.remove(item_id);
+                            self.event_bus.emit(EngineEvent::ItemRemoved {
+                                item_id: item_id.clone(),
+                            });
+                        }
+                        self.event_bus.emit(EngineEvent::ItemUsedOnHotspot {
+                            item_id: item_id.clone(),
+                            hotspot_id: hotspot_id.to_string(),
+                        });
+                        self.selected_item = None;
+                        self.show_text(&text);
+                    } else {
+                        self.show_text("That doesn't work.");
+                    }
+                } else {
+                    let text = actions
+                        .get("interact")
+                        .cloned()
+                        .unwrap_or_else(|| "Nothing happens.".to_string());
+                    self.show_text(&text);
+                }
+            }
+        }
+    }
+
+    fn show_text(&mut self, text: &str) {
+        let tb = TextBox::new(Rect::new(140.0, 500.0, 1000.0, 120.0), text, FONT_SCALE);
+        self.active_text_box = Some(tb);
+        self.mode = InteractionMode::ShowText;
+    }
+
+    fn start_dialog(&mut self, character_id: &str) {
+        if let Some(state) = self.dialog_engine.start_dialog(character_id, "greeting") {
+            self.event_bus.emit(EngineEvent::DialogStarted {
+                character_id: character_id.to_string(),
+            });
+            self.dialog_state = Some(state);
+            self.mode = InteractionMode::Dialog;
+            self.update_dialog_text_box();
+        } else {
+            log::warn!("No dialog found for character '{}'", character_id);
+            self.show_text("...");
+        }
+    }
+
+    fn update_dialog_text_box(&mut self) {
+        let state = match &self.dialog_state {
+            Some(s) => s,
+            None => return,
+        };
+
+        if state.finished {
+            self.event_bus.emit(EngineEvent::DialogEnded {
+                character_id: state.character_id.clone(),
+            });
+            self.dialog_state = None;
+            self.active_text_box = None;
+            self.mode = InteractionMode::Explore;
+            return;
+        }
+
+        let node = self
+            .dialog_engine
+            .get_node(&state.character_id, &state.current_node_id)
+            .cloned();
+
+        if let Some(node) = node {
+            self.event_bus.emit(EngineEvent::DialogNodeReached {
+                node_id: node.id.clone(),
+                text: node.text.clone(),
+            });
+
+            // Apply flag sets
+            for flag in &node.sets {
+                self.flags.set(flag, true);
+                self.event_bus.emit(EngineEvent::FlagChanged {
+                    key: flag.clone(),
+                    value: true,
+                });
+            }
+
+            match node.node_type {
+                NodeType::Say => {
+                    let tb = TextBox::new(
+                        Rect::new(140.0, 480.0, 1000.0, 140.0),
+                        &node.text,
+                        FONT_SCALE,
+                    );
+                    self.active_text_box = Some(tb);
+                }
+                NodeType::Choice => {
+                    let available = self.dialog_engine.available_choices(&node, &self.flags);
+                    if available.is_empty() {
+                        // All choices filtered out -- end dialog
+                        if let Some(ds) = &mut self.dialog_state {
+                            ds.finished = true;
+                        }
+                        self.update_dialog_text_box();
+                        return;
+                    }
+                    let choice_texts: Vec<String> =
+                        available.iter().map(|(_, c)| c.text.clone()).collect();
+                    let tb = TextBox::with_choices(
+                        Rect::new(140.0, 350.0, 1000.0, 280.0),
+                        &node.text,
+                        &choice_texts,
+                        FONT_SCALE,
+                    );
+                    self.active_text_box = Some(tb);
+                }
+            }
+        } else {
+            if let Some(ds) = &mut self.dialog_state {
+                ds.finished = true;
+            }
+            self.update_dialog_text_box();
+        }
+    }
+
+    /// Handle a click in dialog mode.
+    fn handle_dialog_click(&mut self, screen_pos: Vector2) {
+        let state = match &self.dialog_state {
+            Some(s) => s,
+            None => return,
+        };
+
+        let node_type = self
+            .dialog_engine
+            .get_node(&state.character_id, &state.current_node_id)
+            .map(|n| n.node_type);
+
+        match node_type {
+            Some(NodeType::Say) => {
+                // Click to advance
+                if let Some(ds) = &mut self.dialog_state {
+                    ds.advance(0, &self.dialog_engine);
+                }
+                self.update_dialog_text_box();
+            }
+            Some(NodeType::Choice) => {
+                // Check if click is on a choice
+                if let Some(tb) = &self.active_text_box {
+                    if let Some(display_idx) = tb.choice_at_click(screen_pos) {
+                        // Map display index back to original choice index
+                        let char_id = state.character_id.clone();
+                        let node_id = state.current_node_id.clone();
+                        let node = self.dialog_engine.get_node(&char_id, &node_id);
+                        if let Some(node) = node {
+                            let available =
+                                self.dialog_engine.available_choices(node, &self.flags);
+                            if let Some(&(original_idx, _)) = available.get(display_idx) {
+                                self.event_bus.emit(EngineEvent::DialogChoiceSelected {
+                                    choice_index: original_idx,
+                                });
+                                if let Some(ds) = &mut self.dialog_state {
+                                    ds.advance(original_idx, &self.dialog_engine);
+                                }
+                                self.update_dialog_text_box();
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                // Node not found -- close dialog
+                self.dialog_state = None;
+                self.active_text_box = None;
+                self.mode = InteractionMode::Explore;
+            }
+        }
+    }
+
+    /// Check which verb button was clicked on the verb bar (screen coordinates).
+    fn verb_bar_click(&self, screen_pos: Vector2) -> Option<VerbBarAction> {
+        if screen_pos.y < VERB_BAR_Y || screen_pos.y > VERB_BAR_Y + VERB_BAR_HEIGHT {
+            return None;
+        }
+        let verbs = [Verb::Look, Verb::Take, Verb::Use, Verb::TalkTo];
+        for (i, verb) in verbs.iter().enumerate() {
+            let bx = i as f32 * VERB_BTN_WIDTH;
+            if screen_pos.x >= bx && screen_pos.x < bx + VERB_BTN_WIDTH {
+                return Some(VerbBarAction::SetVerb(*verb));
+            }
+        }
+        // Items button at the right end
+        let items_x = 4.0 * VERB_BTN_WIDTH;
+        if screen_pos.x >= items_x && screen_pos.x < items_x + VERB_BTN_WIDTH {
+            return Some(VerbBarAction::ToggleInventory);
+        }
+        None
+    }
+
+    /// Check which verb was clicked on the verb coin (screen coordinates).
+    fn verb_coin_click(&self, screen_pos: Vector2) -> Option<Verb> {
+        let cx = self.verb_state.coin_position.x;
+        let cy = self.verb_state.coin_position.y;
+        let dx = screen_pos.x - cx;
+        let dy = screen_pos.y - cy;
+        let dist = (dx * dx + dy * dy).sqrt();
+
+        if dist > VERB_COIN_RADIUS {
+            return None; // Clicked outside coin
+        }
+
+        // Diamond layout: Look=top, Take=left, Use=right, TalkTo=bottom
+        if dy < 0.0 && dy.abs() > dx.abs() {
+            Some(Verb::Look) // Top
+        } else if dx < 0.0 && dx.abs() > dy.abs() {
+            Some(Verb::Take) // Left
+        } else if dx > 0.0 && dx.abs() > dy.abs() {
+            Some(Verb::Use) // Right
+        } else {
+            Some(Verb::TalkTo) // Bottom
+        }
+    }
+
+    /// Check which inventory slot was clicked (screen coordinates).
+    fn inventory_slot_click(&self, screen_pos: Vector2) -> Option<usize> {
+        if screen_pos.x < INV_PANEL_X
+            || screen_pos.x > INV_PANEL_X + INV_PANEL_W
+            || screen_pos.y < INV_PANEL_Y
+            || screen_pos.y > INV_PANEL_Y + INV_PANEL_H
+        {
+            return None;
+        }
+
+        let items = self.inventory.items();
+        let start_x = INV_PANEL_X + INV_SLOT_PAD;
+        let start_y = INV_PANEL_Y + 30.0 + INV_SLOT_PAD; // offset for header
+
+        for (i, _) in items.iter().enumerate() {
+            let col = i % INV_COLS;
+            let row = i / INV_COLS;
+            let sx = start_x + col as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+            let sy = start_y + row as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+            let slot_rect = Rect::new(sx, sy, INV_SLOT_SIZE, INV_SLOT_SIZE);
+            if slot_rect.contains(screen_pos) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn handle_inventory_click(&mut self, screen_pos: Vector2) {
+        // Check if click is outside the panel -- close it
+        if screen_pos.x < INV_PANEL_X
+            || screen_pos.x > INV_PANEL_X + INV_PANEL_W
+            || screen_pos.y < INV_PANEL_Y
+            || screen_pos.y > INV_PANEL_Y + INV_PANEL_H
+        {
+            self.mode = InteractionMode::Explore;
+            // If an item was selected in the inventory, carry it out
+            if let Some(slot) = self.inv_selected_slot {
+                let items = self.inventory.items();
+                if let Some(item_id) = items.get(slot) {
+                    self.selected_item = Some(item_id.clone());
+                    self.verb_state.active_verb = Verb::Use;
+                }
+            }
+            self.inv_selected_slot = None;
+            return;
+        }
+
+        if let Some(slot_idx) = self.inventory_slot_click(screen_pos) {
+            let items = self.inventory.items().to_vec();
+            if let Some(prev_slot) = self.inv_selected_slot {
+                if prev_slot == slot_idx {
+                    // Click same slot -- deselect
+                    self.inv_selected_slot = None;
+                } else {
+                    // Click different slot -- try combination
+                    let item_a = items[prev_slot].clone();
+                    let item_b = items[slot_idx].clone();
+                    let combo = self
+                        .item_registry
+                        .find_combination(&item_a, &item_b)
+                        .map(|c| (c.result.clone(), c.text.clone()));
+
+                    if let Some((result_id, text)) = combo {
+                        self.inventory.remove(&item_a);
+                        self.inventory.remove(&item_b);
+                        self.inventory.add(&result_id);
+                        self.inv_selected_slot = None;
+                        self.show_text(&text);
+                    } else {
+                        self.inv_selected_slot = None;
+                        self.show_text("Those don't go together.");
+                    }
+                }
+            } else {
+                self.inv_selected_slot = Some(slot_idx);
+            }
+        }
+    }
+
+    fn handle_inventory_right_click(&mut self, screen_pos: Vector2) {
+        if let Some(slot_idx) = self.inventory_slot_click(screen_pos) {
+            let items = self.inventory.items().to_vec();
+            if let Some(item_id) = items.get(slot_idx) {
+                let desc = self
+                    .item_registry
+                    .get(item_id)
+                    .map(|d| d.description.clone())
+                    .unwrap_or_else(|| "???".to_string());
+                self.show_text(&desc);
+            }
+        }
+    }
+}
+
+// -- Free-standing draw helpers ----------------------------------------------
+// These are free functions (not methods on App) so that they can borrow
+// individual fields without conflicting with the `&mut self.renderer` borrow.
+
+/// Draw the verb bar.
+fn draw_verb_bar(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    verb_state: &VerbState,
+    ui_tex: usize,
+) {
+    let verbs = [
+        (Verb::Look, "Look"),
+        (Verb::Take, "Take"),
+        (Verb::Use, "Use"),
+        (Verb::TalkTo, "Talk"),
+    ];
+
+    // Bar background
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(0.0, VERB_BAR_Y),
+        size: Vector2::new(1280.0, VERB_BAR_HEIGHT),
+        depth: 950.0,
+        scroll_factor: 0.0,
+    });
+
+    for (i, (verb, label)) in verbs.iter().enumerate() {
+        let bx = i as f32 * VERB_BTN_WIDTH;
+        let is_active = verb_state.active_verb == *verb;
+
+        // Button highlight
+        if is_active {
+            renderer.draw(DrawCommand {
+                texture_index: ui_tex,
+                src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                position: Vector2::new(bx + 2.0, VERB_BAR_Y + 2.0),
+                size: Vector2::new(VERB_BTN_WIDTH - 4.0, VERB_BAR_HEIGHT - 4.0),
+                depth: 951.0,
+                scroll_factor: 0.0,
+            });
+        }
+
+        font.draw_text(
+            renderer,
+            label,
+            Vector2::new(bx + 10.0, VERB_BAR_Y + 10.0),
+            Color::WHITE,
+            FONT_SCALE,
+            952.0,
         );
     }
+
+    // Items button
+    let items_x = 4.0 * VERB_BTN_WIDTH;
+    font.draw_text(
+        renderer,
+        "Items",
+        Vector2::new(items_x + 10.0, VERB_BAR_Y + 10.0),
+        Color::WHITE,
+        FONT_SCALE,
+        952.0,
+    );
+}
+
+/// Draw the verb coin.
+fn draw_verb_coin(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    verb_state: &VerbState,
+    ui_tex: usize,
+) {
+    let cx = verb_state.coin_position.x;
+    let cy = verb_state.coin_position.y;
+
+    // Background circle (approximated with a square)
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(cx - VERB_COIN_RADIUS, cy - VERB_COIN_RADIUS),
+        size: Vector2::new(VERB_COIN_RADIUS * 2.0, VERB_COIN_RADIUS * 2.0),
+        depth: 970.0,
+        scroll_factor: 0.0,
+    });
+
+    // Labels in diamond arrangement
+    let offset = 40.0;
+    font.draw_text(
+        renderer,
+        "Look",
+        Vector2::new(cx - 16.0, cy - offset - 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        971.0,
+    );
+    font.draw_text(
+        renderer,
+        "Take",
+        Vector2::new(cx - offset - 24.0, cy - 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        971.0,
+    );
+    font.draw_text(
+        renderer,
+        "Use",
+        Vector2::new(cx + offset - 8.0, cy - 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        971.0,
+    );
+    font.draw_text(
+        renderer,
+        "Talk",
+        Vector2::new(cx - 16.0, cy + offset - 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        971.0,
+    );
+}
+
+/// Draw the inventory panel.
+fn draw_inventory_panel(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    inventory: &Inventory,
+    item_registry: &ItemRegistry,
+    inv_selected_slot: Option<usize>,
+    ui_tex: usize,
+) {
+    // Panel background
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(INV_PANEL_X, INV_PANEL_Y),
+        size: Vector2::new(INV_PANEL_W, INV_PANEL_H),
+        depth: 960.0,
+        scroll_factor: 0.0,
+    });
+
+    // Header
+    font.draw_text(
+        renderer,
+        "Inventory",
+        Vector2::new(INV_PANEL_X + 10.0, INV_PANEL_Y + 8.0),
+        Color::WHITE,
+        FONT_SCALE,
+        961.0,
+    );
+
+    let items = inventory.items();
+    let start_x = INV_PANEL_X + INV_SLOT_PAD;
+    let start_y = INV_PANEL_Y + 30.0 + INV_SLOT_PAD;
+
+    for (i, item_id) in items.iter().enumerate() {
+        let col = i % INV_COLS;
+        let row = i / INV_COLS;
+        let sx = start_x + col as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+        let sy = start_y + row as f32 * (INV_SLOT_SIZE + INV_SLOT_PAD);
+
+        let is_selected = inv_selected_slot == Some(i);
+
+        // Slot background (brighter if selected)
+        renderer.draw(DrawCommand {
+            texture_index: ui_tex,
+            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            position: Vector2::new(sx, sy),
+            size: Vector2::new(INV_SLOT_SIZE, INV_SLOT_SIZE),
+            depth: if is_selected { 962.0 } else { 961.5 },
+            scroll_factor: 0.0,
+        });
+
+        // Item name
+        let name = item_registry
+            .get(item_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "???".to_string());
+        // Truncate name to fit slot
+        let display_name: String = name.chars().take(8).collect();
+        font.draw_text(
+            renderer,
+            &display_name,
+            Vector2::new(sx + 4.0, sy + INV_SLOT_SIZE / 2.0 - 8.0),
+            Color::WHITE,
+            1.5,
+            963.0,
+        );
+    }
+}
+
+/// Draw the cursor verb indicator dot.
+fn draw_cursor_indicator(
+    renderer: &mut Renderer,
+    verb_state: &VerbState,
+    screen_mouse: Vector2,
+    ui_tex: usize,
+) {
+    let color_data = match verb_state.active_verb {
+        Verb::Look => (80, 80, 255, 200),     // Blue
+        Verb::Take => (80, 255, 80, 200),      // Green
+        Verb::Use => (255, 255, 80, 200),      // Yellow
+        Verb::TalkTo => (255, 255, 255, 200),  // White
+    };
+    // Draw a small 6x6 dot at the cursor position using the UI texture
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(screen_mouse.x - 3.0, screen_mouse.y - 3.0),
+        size: Vector2::new(6.0, 6.0),
+        depth: 999.0,
+        scroll_factor: 0.0,
+    });
+    // Note: The dot color is currently white because we use a white 1x1 texture.
+    // Color tinting will be added in a future phase when the renderer supports it.
+    // For now, we log the intended color for debugging.
+    let _ = color_data; // suppress unused warning
+}
+
+enum VerbBarAction {
+    SetVerb(Verb),
+    ToggleInventory,
 }
 
 impl ApplicationHandler for App {
@@ -342,17 +1089,13 @@ impl ApplicationHandler for App {
             window::create_window(event_loop, &self.config).expect("Failed to create window");
         let win = Arc::new(win);
 
-        // Sync camera viewport to actual window size
         let size = win.inner_size();
         self.camera.resize(size.width as f32, size.height as f32);
 
         self.window = Some(win.clone());
 
-        let renderer = pollster::block_on(Renderer::new(
-            win,
-            Color::new(0.05, 0.05, 0.12, 1.0),
-        ))
-        .expect("Failed to create renderer");
+        let renderer = pollster::block_on(Renderer::new(win, Color::new(0.05, 0.05, 0.12, 1.0)))
+            .expect("Failed to create renderer");
         self.renderer = Some(renderer);
 
         // Create sprite texture
@@ -361,6 +1104,19 @@ impl ApplicationHandler for App {
             self.sprite_tex = renderer
                 .create_texture_rgba(&sheet_data, 256, 64)
                 .expect("Failed to create sprite texture");
+        }
+
+        // Create 1x1 white pixel texture for UI
+        let white = make_solid_texture(1, 1, 255, 255, 255, 255);
+        if let Some(renderer) = &mut self.renderer {
+            self.ui_tex = renderer
+                .create_texture_rgba(&white, 1, 1)
+                .expect("Failed to create UI texture");
+        }
+
+        // Create bitmap font
+        if let Some(renderer) = &mut self.renderer {
+            self.bitmap_font = Some(BitmapFont::new(renderer));
         }
 
         // Set up the initial room
@@ -417,80 +1173,162 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
-                // ── Timing ────────────────────────────────────────────────
+                // -- Timing --
                 let now = Instant::now();
                 let dt = now.duration_since(self.last_time).as_secs_f32().min(0.1);
                 self.last_time = now;
 
-                // ── Quit ──────────────────────────────────────────────────
+                // -- Quit --
                 if self.input.is_key_pressed(KeyCode::Escape) {
-                    self.event_bus.emit(EngineEvent::Shutdown);
-                    self.should_quit = true;
+                    if self.mode != InteractionMode::Explore {
+                        // Escape closes any overlay
+                        self.mode = InteractionMode::Explore;
+                        self.active_text_box = None;
+                        self.verb_state.coin_visible = false;
+                        self.inv_selected_slot = None;
+                    } else {
+                        self.event_bus.emit(EngineEvent::Shutdown);
+                        self.should_quit = true;
+                    }
                 }
 
-                // ── Mouse hover: show hotspot name in window title ───────
+                // -- Tab toggles inventory --
+                if self.input.is_key_pressed(KeyCode::Tab) {
+                    match self.mode {
+                        InteractionMode::Explore => {
+                            self.mode = InteractionMode::InventoryPanel;
+                            self.inv_selected_slot = None;
+                        }
+                        InteractionMode::InventoryPanel => {
+                            self.mode = InteractionMode::Explore;
+                            self.inv_selected_slot = None;
+                        }
+                        _ => {}
+                    }
+                }
+
                 let screen_mouse = self.input.mouse_position();
                 let cam_pos = self.camera.position();
-                let world_mouse = Vector2::new(
-                    screen_mouse.x + cam_pos.x,
-                    screen_mouse.y + cam_pos.y,
-                );
+                let world_mouse =
+                    Vector2::new(screen_mouse.x + cam_pos.x, screen_mouse.y + cam_pos.y);
 
-                if let Some(hmap) = &self.hotspot_map {
-                    if let Some(hs) = hmap.hotspot_at(world_mouse) {
-                        if let Some(win) = &self.window {
-                            win.set_title(&hs.name);
+                // -- Input handling by mode --
+                match self.mode {
+                    InteractionMode::Explore => {
+                        // Left click
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            // Check verb bar first
+                            if let Some(action) = self.verb_bar_click(screen_mouse) {
+                                match action {
+                                    VerbBarAction::SetVerb(verb) => {
+                                        self.verb_state.active_verb = verb;
+                                        self.selected_item = None;
+                                        self.event_bus
+                                            .emit(EngineEvent::VerbChanged { verb });
+                                    }
+                                    VerbBarAction::ToggleInventory => {
+                                        self.mode = InteractionMode::InventoryPanel;
+                                        self.inv_selected_slot = None;
+                                    }
+                                }
+                            } else if screen_mouse.y < VERB_BAR_Y {
+                                // Click in world area
+                                let clicked_hotspot = self
+                                    .visible_hotspot_at(world_mouse)
+                                    .filter(|hs| self.is_hotspot_interactable(hs))
+                                    .map(|hs| (hs.walk_to, hs.id.clone()));
+
+                                if let Some((walk_to, hotspot_id)) = clicked_hotspot {
+                                    let target = walk_to.unwrap_or(world_mouse);
+                                    let player_center = Vector2::new(
+                                        self.player_pos.x + SPRITE_SIZE / 2.0,
+                                        self.player_pos.y + SPRITE_SIZE / 2.0,
+                                    );
+                                    if let Some(grid) = &self.walk_grid {
+                                        if let Some(path) =
+                                            grid.find_path(player_center, target)
+                                        {
+                                            self.path_follower = Some(PathFollower::new(
+                                                path,
+                                                PLAYER_SPEED,
+                                            ));
+                                        }
+                                    }
+                                    self.pending_action = Some(PendingAction {
+                                        hotspot_id,
+                                        verb: self.verb_state.active_verb,
+                                    });
+                                } else {
+                                    // Walk to clicked point
+                                    let player_center = Vector2::new(
+                                        self.player_pos.x + SPRITE_SIZE / 2.0,
+                                        self.player_pos.y + SPRITE_SIZE / 2.0,
+                                    );
+                                    if let Some(grid) = &self.walk_grid {
+                                        if let Some(path) =
+                                            grid.find_path(player_center, world_mouse)
+                                        {
+                                            self.path_follower = Some(PathFollower::new(
+                                                path,
+                                                PLAYER_SPEED,
+                                            ));
+                                        }
+                                    }
+                                    self.pending_action = None;
+                                }
+                            }
                         }
-                    } else if let Some(win) = &self.window {
-                        win.set_title(&self.config.title);
+
+                        // Right click -- open verb coin
+                        if self.input.is_mouse_pressed(MouseButton::Right)
+                            && screen_mouse.y < VERB_BAR_Y
+                        {
+                            self.verb_state.coin_visible = true;
+                            self.verb_state.coin_position = screen_mouse;
+                            self.mode = InteractionMode::VerbCoin;
+                        }
+                    }
+
+                    InteractionMode::VerbCoin => {
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            if let Some(verb) = self.verb_coin_click(screen_mouse) {
+                                self.verb_state.active_verb = verb;
+                                self.selected_item = None;
+                                self.event_bus.emit(EngineEvent::VerbChanged { verb });
+                            }
+                            self.verb_state.coin_visible = false;
+                            self.mode = InteractionMode::Explore;
+                        }
+                        if self.input.is_mouse_pressed(MouseButton::Right) {
+                            self.verb_state.coin_visible = false;
+                            self.mode = InteractionMode::Explore;
+                        }
+                    }
+
+                    InteractionMode::InventoryPanel => {
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            self.handle_inventory_click(screen_mouse);
+                        }
+                        if self.input.is_mouse_pressed(MouseButton::Right) {
+                            self.handle_inventory_right_click(screen_mouse);
+                        }
+                    }
+
+                    InteractionMode::Dialog => {
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            self.handle_dialog_click(screen_mouse);
+                        }
+                    }
+
+                    InteractionMode::ShowText => {
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            self.active_text_box = None;
+                            self.mode = InteractionMode::Explore;
+                        }
                     }
                 }
 
-                // ── Left click: walk to point or interact with hotspot ───
-                if self.input.is_mouse_pressed(MouseButton::Left) {
-                    // Check if clicking a hotspot
-                    let clicked_hotspot = self
-                        .hotspot_map
-                        .as_ref()
-                        .and_then(|hmap| hmap.hotspot_at(world_mouse))
-                        .map(|hs| (hs.walk_to, hs.id.clone(), hs.actions.clone()));
-
-                    if let Some((walk_to, hotspot_id, actions)) = clicked_hotspot {
-                        // Walk to the hotspot's walk_to point, then log action
-                        let target = walk_to.unwrap_or(world_mouse);
-                        let player_center = Vector2::new(
-                            self.player_pos.x + SPRITE_SIZE / 2.0,
-                            self.player_pos.y + SPRITE_SIZE / 2.0,
-                        );
-                        if let Some(grid) = &self.walk_grid {
-                            if let Some(path) = grid.find_path(player_center, target) {
-                                self.path_follower =
-                                    Some(PathFollower::new(path, PLAYER_SPEED));
-                            }
-                        }
-                        // Log the action text
-                        if let Some(text) = actions.get("look") {
-                            log::info!("[{}] {}", hotspot_id, text);
-                        }
-                        if let Some(text) = actions.get("interact") {
-                            log::info!("[{}] {}", hotspot_id, text);
-                        }
-                    } else {
-                        // Walk to clicked point in walk area
-                        let player_center = Vector2::new(
-                            self.player_pos.x + SPRITE_SIZE / 2.0,
-                            self.player_pos.y + SPRITE_SIZE / 2.0,
-                        );
-                        if let Some(grid) = &self.walk_grid {
-                            if let Some(path) = grid.find_path(player_center, world_mouse) {
-                                self.path_follower =
-                                    Some(PathFollower::new(path, PLAYER_SPEED));
-                            }
-                        }
-                    }
-                }
-
-                // ── Path following ───────────────────────────────────────
+                // -- Path following --
                 let mut moving = false;
                 if let Some(follower) = &mut self.path_follower {
                     let player_center = Vector2::new(
@@ -504,12 +1342,16 @@ impl ApplicationHandler for App {
                     );
                     if finished {
                         self.path_follower = None;
+                        // Apply pending action
+                        if let Some(action) = self.pending_action.take() {
+                            self.apply_verb_to_hotspot(&action.hotspot_id, action.verb);
+                        }
                     } else {
                         moving = true;
                     }
                 }
 
-                // ── Animation state ──────────────────────────────────────
+                // -- Animation --
                 if moving {
                     self.anim_state.set_state("walk");
                 } else {
@@ -517,41 +1359,81 @@ impl ApplicationHandler for App {
                 }
                 self.anim_state.update(dt);
 
-                // ── Check exits ──────────────────────────────────────────
-                let player_center = Vector2::new(
-                    self.player_pos.x + SPRITE_SIZE / 2.0,
-                    self.player_pos.y + SPRITE_SIZE / 2.0,
-                );
+                // -- Check exits --
+                if self.mode == InteractionMode::Explore {
+                    let player_center = Vector2::new(
+                        self.player_pos.x + SPRITE_SIZE / 2.0,
+                        self.player_pos.y + SPRITE_SIZE / 2.0,
+                    );
 
-                // Gather exit info before mutating self
-                let exit_hit = self.scene_manager.current_room().and_then(|room| {
-                    room.exits.iter().find_map(|exit| {
-                        let r = Rect::new(exit.region.0, exit.region.1, exit.region.2, exit.region.3);
-                        if r.contains(player_center) {
-                            Some((exit.target_room.clone(), exit.id.clone()))
-                        } else {
-                            None
-                        }
-                    })
-                });
+                    let exit_hit = self.scene_manager.current_room().and_then(|room| {
+                        room.exits.iter().find_map(|exit| {
+                            let r = Rect::new(
+                                exit.region.0,
+                                exit.region.1,
+                                exit.region.2,
+                                exit.region.3,
+                            );
+                            if r.contains(player_center) {
+                                Some((exit.target_room.clone(), exit.id.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                    });
 
-                if let Some((target_room, exit_id)) = exit_hit {
-                    self.transition_to_room(&target_room, &exit_id);
+                    if let Some((target_room, exit_id)) = exit_hit {
+                        self.transition_to_room(&target_room, &exit_id);
+                    }
                 }
 
-                // ── Camera follow player center ──────────────────────────
+                // -- Camera --
                 let player_center = Vector2::new(
                     self.player_pos.x + SPRITE_SIZE / 2.0,
                     self.player_pos.y + SPRITE_SIZE / 2.0,
                 );
                 self.camera.follow(player_center, dt);
 
-                // ── Dispatch events ──────────────────────────────────────
+                // -- Dispatch events --
                 self.event_bus.dispatch();
 
-                // ── Draw ─────────────────────────────────────────────────
+                // -- Pre-compute tooltip and selected-item text (before renderer borrow) --
+                let tooltip_text: Option<String> =
+                    if self.mode == InteractionMode::Explore {
+                        self.visible_hotspot_at(world_mouse).map(|hs| {
+                            if let Some(item_id) = &self.selected_item {
+                                let item_name = self
+                                    .item_registry
+                                    .get(item_id)
+                                    .map(|d| d.name.clone())
+                                    .unwrap_or_else(|| "???".to_string());
+                                format!(
+                                    "{} {} on {}",
+                                    self.verb_state.active_verb, item_name, hs.name
+                                )
+                            } else {
+                                format!("{} {}", self.verb_state.active_verb, hs.name)
+                            }
+                        })
+                    } else {
+                        None
+                    };
+
+                let selected_item_name: Option<String> =
+                    if self.mode == InteractionMode::Explore {
+                        self.selected_item.as_ref().map(|item_id| {
+                            self.item_registry
+                                .get(item_id)
+                                .map(|d| d.name.clone())
+                                .unwrap_or_else(|| "???".to_string())
+                        })
+                    } else {
+                        None
+                    };
+
+                // -- Draw --
                 if let Some(renderer) = &mut self.renderer {
-                    // Background (full screen, scroll 1.0, depth 0)
+                    // Background
                     renderer.draw(DrawCommand {
                         texture_index: self.bg_tex,
                         src_rect: Rect::new(0.0, 0.0, 64.0, 64.0),
@@ -561,7 +1443,7 @@ impl ApplicationHandler for App {
                         scroll_factor: 1.0,
                     });
 
-                    // Player sprite (depth = foot Y)
+                    // Player sprite
                     let frame_index = self.anim_state.current_frame().unwrap_or(0);
                     let src_rect = self
                         .sprite_sheet
@@ -578,13 +1460,84 @@ impl ApplicationHandler for App {
                         scroll_factor: 1.0,
                     });
 
+                    // Hotspot hover tooltip
+                    if let Some(tt) = &tooltip_text {
+                        if let Some(font) = &self.bitmap_font {
+                            font.draw_text(
+                                renderer,
+                                tt,
+                                Vector2::new(screen_mouse.x + 12.0, screen_mouse.y - 20.0),
+                                Color::WHITE,
+                                FONT_SCALE,
+                                900.0,
+                            );
+                        }
+                    }
+
+                    // Verb bar
+                    if let Some(font) = &self.bitmap_font {
+                        draw_verb_bar(renderer, font, &self.verb_state, self.ui_tex);
+                    }
+
+                    // Verb coin
+                    if self.mode == InteractionMode::VerbCoin {
+                        if let Some(font) = &self.bitmap_font {
+                            draw_verb_coin(renderer, font, &self.verb_state, self.ui_tex);
+                        }
+                    }
+
+                    // Inventory panel
+                    if self.mode == InteractionMode::InventoryPanel {
+                        if let Some(font) = &self.bitmap_font {
+                            draw_inventory_panel(
+                                renderer,
+                                font,
+                                &self.inventory,
+                                &self.item_registry,
+                                self.inv_selected_slot,
+                                self.ui_tex,
+                            );
+                        }
+                    }
+
+                    // Active text box (dialog or action text)
+                    if let Some(tb) = &self.active_text_box {
+                        if let Some(font) = &self.bitmap_font {
+                            tb.render(renderer, font, self.ui_tex, 980.0);
+                        }
+                    }
+
+                    // Cursor indicator
+                    if self.mode == InteractionMode::Explore {
+                        draw_cursor_indicator(
+                            renderer,
+                            &self.verb_state,
+                            screen_mouse,
+                            self.ui_tex,
+                        );
+                    }
+
+                    // Selected item indicator near cursor
+                    if let Some(name) = &selected_item_name {
+                        if let Some(font) = &self.bitmap_font {
+                            font.draw_text(
+                                renderer,
+                                name,
+                                Vector2::new(screen_mouse.x + 12.0, screen_mouse.y + 8.0),
+                                Color::WHITE,
+                                1.5,
+                                999.0,
+                            );
+                        }
+                    }
+
                     // Render
                     if let Err(e) = renderer.render(&self.camera) {
                         log::error!("Render error: {e}");
                     }
                 }
 
-                // ── End frame ────────────────────────────────────────────
+                // -- End frame --
                 self.input.end_frame();
 
                 if self.should_quit {

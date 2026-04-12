@@ -13,6 +13,10 @@ fn test_hotspots() -> Vec<Hotspot> {
                 ("look".to_string(), "A sturdy wooden door.".to_string()),
                 ("interact".to_string(), "It's locked.".to_string()),
             ]),
+            dialog_ref: None,
+            pickup_item: None,
+            visible_when: vec![],
+            interactable_when: vec![],
         },
         Hotspot {
             id: "lamp".to_string(),
@@ -22,6 +26,10 @@ fn test_hotspots() -> Vec<Hotspot> {
             actions: HashMap::from([
                 ("look".to_string(), "A flickering lamp.".to_string()),
             ]),
+            dialog_ref: None,
+            pickup_item: None,
+            visible_when: vec![],
+            interactable_when: vec![],
         },
     ]
 }

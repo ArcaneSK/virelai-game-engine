@@ -7,6 +7,8 @@ members = [
     "crates/virelai_anim",
     "crates/virelai_scene",
     "crates/virelai_audio",
+    "crates/virelai_dialog",
+    "crates/virelai_inventory",
 ]
 
 [workspace.package]
@@ -22,6 +24,9 @@ virelai_input = { path = "crates/virelai_input" }
 virelai_anim = { path = "crates/virelai_anim" }
 virelai_scene = { path = "crates/virelai_scene" }
 virelai_audio = { path = "crates/virelai_audio" }
+virelai_dialog = { path = "crates/virelai_dialog" }
+virelai_inventory = { path = "crates/virelai_inventory" }
+toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 ron = "0.8"
 kira = "0.12"
@@ -44,6 +49,9 @@ virelai_input = { workspace = true }
 virelai_anim = { workspace = true }
 virelai_scene = { workspace = true }
 virelai_audio = { workspace = true }
+virelai_dialog = { workspace = true }
+virelai_inventory = { workspace = true }
+toml = { workspace = true }
 winit = "0.30"
 pollster.workspace = true
 log.workspace = true
