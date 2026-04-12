@@ -2429,6 +2429,162 @@ fn run_game(project_flag: Option<String>, release: bool) {
     log::info!("Virelai Engine shut down cleanly");
 }
 
-fn run_check(_project_flag: Option<String>) {
-    log::info!("virelai check: not yet implemented");
+fn run_check(project_path: Option<String>) {
+    use std::collections::HashSet;
+    use virelai_asset::validation::{validate, Severity};
+
+    // Find and load project
+    let project_toml = project_path
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let toml_path = match project_toml {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: No project.toml found");
+            std::process::exit(1);
+        }
+    };
+
+    let ctx = match ProjectContext::load(&toml_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai check: {} v{}",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    // Scan catalog
+    let catalog = AssetCatalog::scan(
+        ctx.root(),
+        &ctx.rooms_dir(),
+        &ctx.dialogs_dir(),
+        &ctx.items_dir(),
+        &ctx.art_dir(),
+        &ctx.audio_dir(),
+    );
+
+    let rooms = catalog.list(AssetType::Room);
+    let dialogs = catalog.list(AssetType::Dialog);
+    let items = catalog.list(AssetType::Item);
+    let textures = catalog.list(AssetType::Texture);
+    let audio = catalog.list(AssetType::Audio);
+
+    println!(
+        "Assets: {} rooms, {} dialogs, {} items, {} textures, {} audio",
+        rooms.len(),
+        dialogs.len(),
+        items.len(),
+        textures.len(),
+        audio.len()
+    );
+
+    // Load all data to extract IDs and references
+    let mut scene_manager = SceneManager::new();
+    let mut dialog_engine = DialogEngine::new();
+    let mut item_registry = ItemRegistry::new();
+
+    let mut known_rooms = HashSet::new();
+    let mut known_dialogs = HashSet::new();
+    let mut known_items = HashSet::new();
+    let mut known_hotspots = HashSet::new();
+    let mut exit_targets = Vec::new();
+    let mut dialog_refs = Vec::new();
+    let mut pickup_refs = Vec::new();
+    let mut use_on_refs = Vec::new();
+
+    for entry in &rooms {
+        match scene_manager.load_room_from_file(&entry.path) {
+            Ok(id) => {
+                if let Some(room) = scene_manager.room(&id) {
+                    for exit in &room.exits {
+                        exit_targets.push((id.clone(), exit.target_room.clone()));
+                    }
+                    for hotspot in &room.hotspots {
+                        known_hotspots.insert(hotspot.id.clone());
+                        if let Some(ref dialog_ref) = hotspot.dialog_ref {
+                            dialog_refs.push((id.clone(), dialog_ref.clone()));
+                        }
+                        if let Some(ref pickup_item) = hotspot.pickup_item {
+                            pickup_refs.push((id.clone(), pickup_item.clone()));
+                        }
+                    }
+                }
+                known_rooms.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load room {}: {e}", entry.relative_path),
+        }
+    }
+
+    for entry in &dialogs {
+        match dialog_engine.load_file(&entry.path) {
+            Ok(id) => {
+                known_dialogs.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load dialog {}: {e}", entry.relative_path),
+        }
+    }
+
+    for entry in &items {
+        match item_registry.load_file(&entry.path) {
+            Ok(id) => {
+                for use_on in item_registry.use_on_entries(&id) {
+                    use_on_refs.push((id.clone(), use_on.hotspot.clone()));
+                }
+                known_items.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load item {}: {e}", entry.relative_path),
+        }
+    }
+
+    // Collect all cataloged asset file paths for existence checking
+    let asset_files: Vec<(String, std::path::PathBuf)> = catalog
+        .list(AssetType::Texture)
+        .iter()
+        .chain(catalog.list(AssetType::Audio).iter())
+        .map(|e| (e.relative_path.clone(), e.path.clone()))
+        .collect();
+
+    // Run validation
+    let errors = validate(
+        &known_rooms,
+        &known_dialogs,
+        &known_items,
+        &exit_targets,
+        &dialog_refs,
+        &pickup_refs,
+        &use_on_refs,
+        &known_hotspots,
+        &asset_files,
+    );
+
+    let error_count = errors.iter().filter(|e| e.severity == Severity::Error).count();
+    let warning_count = errors
+        .iter()
+        .filter(|e| e.severity == Severity::Warning)
+        .count();
+
+    if errors.is_empty() {
+        println!("All references valid");
+    } else {
+        for err in &errors {
+            let prefix = match err.severity {
+                Severity::Error => "ERROR",
+                Severity::Warning => "WARN ",
+            };
+            println!("  {} [{}] {}", prefix, err.source_file, err.message);
+        }
+    }
+
+    println!("\nResult: {} errors, {} warnings", error_count, warning_count);
+
+    if error_count > 0 {
+        std::process::exit(1);
+    }
 }
