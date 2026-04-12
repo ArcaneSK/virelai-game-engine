@@ -1,24 +1,53 @@
 use std::collections::VecDeque;
+use std::fmt;
 
-/// Engine events — the typed messages that flow through the event bus.
-#[derive(Debug, Clone)]
-pub enum EngineEvent {
-    /// A game flag was set or cleared.
-    FlagChanged { key: String, value: bool },
-    /// Engine is shutting down.
-    Shutdown,
-    /// Custom event for plugins/scripts.
-    Custom { name: String, data: String },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Look,
+    Take,
+    Use,
+    TalkTo,
 }
 
-/// Result returned by event handlers to control propagation.
+impl Default for Verb {
+    fn default() -> Self {
+        Self::Use
+    }
+}
+
+impl fmt::Display for Verb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Look => write!(f, "Look"),
+            Self::Take => write!(f, "Take"),
+            Self::Use => write!(f, "Use"),
+            Self::TalkTo => write!(f, "Talk"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    FlagChanged { key: String, value: bool },
+    Shutdown,
+    Custom { name: String, data: String },
+    HotspotInteracted { hotspot_id: String },
+    DialogStarted { character_id: String },
+    DialogNodeReached { node_id: String, text: String },
+    DialogChoiceSelected { choice_index: usize },
+    DialogEnded { character_id: String },
+    ItemPickedUp { item_id: String },
+    ItemRemoved { item_id: String },
+    ItemUsedOnHotspot { item_id: String, hotspot_id: String },
+    VerbChanged { verb: Verb },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventResult {
     Continue,
     Consumed,
 }
 
-/// Priority levels for event handlers. Higher priority dispatches first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventPriority {
     System = 0,
@@ -34,7 +63,6 @@ struct Handler {
     order: u64,
 }
 
-/// Synchronous event bus with priority-based dispatch.
 pub struct EventBus {
     handlers: Vec<Handler>,
     queue: VecDeque<EngineEvent>,
