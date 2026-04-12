@@ -2,6 +2,40 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "virelai", about = "Virelai Adventure Game Engine")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the game (default)
+    Run {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+        /// Enable release mode (compressed saves)
+        #[arg(long)]
+        release: bool,
+    },
+    /// Validate project files
+    Check {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+use virelai_asset::catalog::{AssetCatalog, AssetType};
+use virelai_asset::watcher::FileWatcher;
+use virelai_project::config::MenuTheme;
+use virelai_project::context::{discover_project_toml, ProjectContext};
+use virelai_project::settings::{PlayerSettings, ResolvedSettings};
+
 use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
 use virelai_anim::state_machine::AnimationStateMachine;
@@ -49,6 +83,27 @@ const INV_COLS: usize = 8;
 
 const FONT_SCALE: f32 = 2.0;
 
+// -- Options menu constants --------------------------------------------------
+
+const MENU_PANEL_X: f32 = 190.0;
+const MENU_PANEL_Y: f32 = 60.0;
+const MENU_PANEL_W: f32 = 900.0;
+const MENU_PANEL_H: f32 = 600.0;
+const MENU_TAB_Y: f32 = 70.0;
+const MENU_TAB_HEIGHT: f32 = 30.0;
+const MENU_CONTENT_Y: f32 = 120.0;
+const MENU_ROW_HEIGHT: f32 = 50.0;
+const MENU_LABEL_X: f32 = 220.0;
+const MENU_VALUE_X: f32 = 700.0;
+
+const COMMON_RESOLUTIONS: [(u32, u32); 5] = [
+    (1280, 720),
+    (1366, 768),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+];
+
 // -- Interaction State Machine -----------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +113,7 @@ enum InteractionMode {
     InventoryPanel,
     Dialog,
     ShowText,
+    OptionsMenu,
 }
 
 /// Tracks verb state and coin menu.
@@ -174,12 +230,29 @@ struct App {
     sprite_tex: usize,
     ui_tex: usize, // 1x1 white pixel for UI backgrounds
 
+    // Options menu
+    options_tab: usize,        // 0 = Display, 1 = Audio, 2 = Custom
+    menu_overlay_tex: usize,   // 1x1 texture created from menu_theme.bg_color
+    menu_panel_tex: usize,     // 1x1 texture created from menu_theme.panel_color
+
+    // Project context (None in fallback mode)
+    project_ctx: Option<ProjectContext>,
+    catalog: Option<AssetCatalog>,
+    resolved_settings: Option<ResolvedSettings>,
+    compress_saves: bool,
+    watcher: Option<FileWatcher>,
+
     // Timing
     last_time: Instant,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(
+        project_ctx: Option<ProjectContext>,
+        catalog: Option<AssetCatalog>,
+        resolved_settings: Option<ResolvedSettings>,
+        compress_saves: bool,
+    ) -> Self {
         let mut event_bus = EventBus::new();
         event_bus.subscribe(EventPriority::System, |event: &EngineEvent| {
             match event {
@@ -206,21 +279,8 @@ impl App {
             EventResult::Continue
         });
 
-        // Load rooms
-        let mut scene_manager = SceneManager::new();
-        scene_manager
-            .load_room_from_file(std::path::Path::new("test_rooms/tavern.ron"))
-            .expect("Failed to load tavern.ron");
-        scene_manager
-            .load_room_from_file(std::path::Path::new("test_rooms/street.ron"))
-            .expect("Failed to load street.ron");
-        scene_manager.set_current_room("tavern");
-
-        log::info!(
-            "Loaded {} rooms, starting in '{}'",
-            scene_manager.room_count(),
-            scene_manager.current_room_id().unwrap_or("none"),
-        );
+        // Scene, dialog, and item managers -- assets loaded later in resumed()
+        let scene_manager = SceneManager::new();
 
         // Audio engine
         let audio_engine = match AudioEngine::new() {
@@ -231,26 +291,8 @@ impl App {
             }
         };
 
-        // Dialog engine -- load dialog files
-        let mut dialog_engine = DialogEngine::new();
-        if let Err(e) =
-            dialog_engine.load_file(std::path::Path::new("test_data/dialogs/innkeeper.toml"))
-        {
-            log::warn!("Failed to load innkeeper dialog: {e}");
-        }
-
-        // Item registry -- load item files
-        let mut item_registry = ItemRegistry::new();
-        if let Err(e) =
-            item_registry.load_file(std::path::Path::new("test_data/items/rusty_key.toml"))
-        {
-            log::warn!("Failed to load rusty_key item: {e}");
-        }
-        if let Err(e) =
-            item_registry.load_file(std::path::Path::new("test_data/items/oil_can.toml"))
-        {
-            log::warn!("Failed to load oil_can item: {e}");
-        }
+        let dialog_engine = DialogEngine::new();
+        let item_registry = ItemRegistry::new();
 
         // Sprite sheet and animations
         let sprite_sheet = SpriteSheet::from_grid(256, 64, 64, 64);
@@ -322,7 +364,107 @@ impl App {
             bg_tex: 0,
             sprite_tex: 0,
             ui_tex: 0,
+            options_tab: 0,
+            menu_overlay_tex: 0,
+            menu_panel_tex: 0,
+            project_ctx,
+            catalog,
+            resolved_settings,
+            compress_saves,
+            watcher: None,
             last_time: Instant::now(),
+        }
+    }
+
+    fn perform_save(&self, slot: usize) {
+        use virelai_project::save::{SaveData, SaveManager, SaveMeta};
+
+        let saves_dir = self
+            .project_ctx
+            .as_ref()
+            .map(|ctx| ctx.saves_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("saves"));
+
+        let flags = self.flags.all_flags().clone();
+
+        let data = SaveData {
+            meta: SaveMeta {
+                slot,
+                timestamp: chrono_timestamp(),
+                game_version: self
+                    .project_ctx
+                    .as_ref()
+                    .map(|c| c.project_version().to_string())
+                    .unwrap_or_else(|| "0.0.0".to_string()),
+                engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            current_room_id: self
+                .scene_manager
+                .current_room_id()
+                .unwrap_or("")
+                .to_string(),
+            player_position: (self.player_pos.x, self.player_pos.y),
+            flags,
+            inventory: self.inventory.items().to_vec(),
+        };
+
+        match SaveManager::save(slot, &data, &saves_dir, self.compress_saves) {
+            Ok(()) => log::info!("Saved to slot {slot}"),
+            Err(e) => log::warn!("Save failed: {e}"),
+        }
+    }
+
+    fn perform_load(&mut self, slot: usize) {
+        use virelai_project::save::SaveManager;
+
+        let saves_dir = self
+            .project_ctx
+            .as_ref()
+            .map(|ctx| ctx.saves_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("saves"));
+
+        match SaveManager::load(slot, &saves_dir) {
+            Ok(data) => {
+                // Restore room
+                if self.scene_manager.has_room(&data.current_room_id) {
+                    self.scene_manager.set_current_room(&data.current_room_id);
+                } else {
+                    log::warn!(
+                        "Save references room '{}' which is not loaded",
+                        data.current_room_id
+                    );
+                    return;
+                }
+
+                // Restore player position
+                self.player_pos = Vector2::new(data.player_position.0, data.player_position.1);
+
+                // Restore flags
+                self.flags = FlagStore::new();
+                for (key, value) in &data.flags {
+                    self.flags.set(key, *value);
+                }
+
+                // Restore inventory
+                self.inventory = Inventory::new();
+                for item_id in &data.inventory {
+                    self.inventory.add(item_id);
+                }
+
+                // Rebuild room state
+                self.setup_room();
+
+                // Clear interaction state
+                self.mode = InteractionMode::Explore;
+                self.active_text_box = None;
+                self.dialog_state = None;
+                self.verb_state.coin_visible = false;
+                self.pending_action = None;
+                self.path_follower = None;
+
+                log::info!("Loaded save slot {slot}");
+            }
+            Err(e) => log::warn!("Load failed: {e}"),
         }
     }
 
@@ -1046,6 +1188,208 @@ fn draw_inventory_panel(
     }
 }
 
+/// Draw the options menu overlay.
+#[allow(clippy::too_many_arguments)]
+fn draw_options_menu(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    menu_overlay_tex: usize,
+    menu_panel_tex: usize,
+    active_tab: usize,
+    resolved: &ResolvedSettings,
+    custom_defs: &[virelai_project::config::CustomSettingDef],
+    menu_theme: &MenuTheme,
+) {
+    // Dark overlay background
+    renderer.draw(DrawCommand {
+        texture_index: menu_overlay_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(0.0, 0.0),
+        size: Vector2::new(1280.0, 720.0),
+        depth: 970.0,
+        scroll_factor: 0.0,
+    });
+
+    // Panel background
+    renderer.draw(DrawCommand {
+        texture_index: menu_panel_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(MENU_PANEL_X, MENU_PANEL_Y),
+        size: Vector2::new(MENU_PANEL_W, MENU_PANEL_H),
+        depth: 971.0,
+        scroll_factor: 0.0,
+    });
+
+    let font_scale = menu_theme.font_scale;
+
+    // Tab labels
+    let tabs = ["Display", "Audio", "Custom"];
+    let tab_width = 120.0;
+    for (i, label) in tabs.iter().enumerate() {
+        let tx = MENU_PANEL_X + 20.0 + i as f32 * tab_width;
+        let color = if i == active_tab {
+            Color::new(1.0, 0.85, 0.2, 1.0)
+        } else {
+            Color::WHITE
+        };
+        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, font_scale, 973.0);
+    }
+
+    // Content based on active tab
+    match active_tab {
+        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale),
+        1 => draw_audio_tab(renderer, font, ui_tex, resolved, font_scale),
+        2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs, font_scale),
+        _ => {}
+    }
+
+    // Quit button at bottom
+    let quit_y = MENU_PANEL_Y + MENU_PANEL_H - 50.0;
+    font.draw_text(
+        renderer,
+        "[ Quit Game ]",
+        Vector2::new(MENU_LABEL_X, quit_y),
+        Color::new(1.0, 0.4, 0.4, 1.0),
+        font_scale,
+        973.0,
+    );
+}
+
+fn draw_display_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    _ui_tex: usize,
+    resolved: &ResolvedSettings,
+    font_scale: f32,
+) {
+    let mut y = MENU_CONTENT_Y;
+
+    // Resolution
+    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    let res_text = format!("< {}x{} >", resolved.display_width(), resolved.display_height());
+    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+    y += MENU_ROW_HEIGHT;
+
+    // Fullscreen
+    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
+    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+}
+
+fn draw_audio_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    resolved: &ResolvedSettings,
+    font_scale: f32,
+) {
+    let mut y = MENU_CONTENT_Y;
+
+    // Music Volume
+    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.music_volume(), 100, font_scale);
+    y += MENU_ROW_HEIGHT;
+
+    // SFX Volume
+    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
+}
+
+fn draw_custom_tab(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    resolved: &ResolvedSettings,
+    custom_defs: &[virelai_project::config::CustomSettingDef],
+    font_scale: f32,
+) {
+    use virelai_project::settings::SettingValue;
+    let mut y = MENU_CONTENT_Y;
+
+    for def in custom_defs {
+        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+
+        match def.setting_type.as_str() {
+            "toggle" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Bool(b)) => b,
+                    _ => false,
+                };
+                let text = if val { "ON" } else { "OFF" };
+                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+            }
+            "slider" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Int(n)) => n as u32,
+                    _ => 0,
+                };
+                let max = def.max.unwrap_or(10) as u32;
+                draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, val, max, font_scale);
+            }
+            "choice" => {
+                let val = match resolved.get_custom(&def.id) {
+                    Some(SettingValue::Text(s)) => s,
+                    _ => String::new(),
+                };
+                let text = format!("< {} >", val);
+                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+            }
+            _ => {}
+        }
+
+        y += MENU_ROW_HEIGHT;
+    }
+
+    if custom_defs.is_empty() {
+        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), font_scale, 973.0);
+    }
+}
+
+/// Draw a horizontal slider bar with numeric value.
+#[allow(clippy::too_many_arguments)]
+fn draw_slider(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    ui_tex: usize,
+    x: f32,
+    y: f32,
+    value: u32,
+    max: u32,
+    font_scale: f32,
+) {
+    let bar_width = 150.0;
+    let bar_height = 12.0;
+    let bar_y = y + 6.0;
+    let fill_ratio = if max > 0 { value as f32 / max as f32 } else { 0.0 };
+
+    // Background bar (dark)
+    renderer.draw(DrawCommand {
+        texture_index: ui_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(x, bar_y),
+        size: Vector2::new(bar_width, bar_height),
+        depth: 973.0,
+        scroll_factor: 0.0,
+    });
+
+    // Filled portion
+    if fill_ratio > 0.0 {
+        renderer.draw(DrawCommand {
+            texture_index: ui_tex,
+            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            position: Vector2::new(x + 1.0, bar_y + 1.0),
+            size: Vector2::new((bar_width - 2.0) * fill_ratio, bar_height - 2.0),
+            depth: 974.0,
+            scroll_factor: 0.0,
+        });
+    }
+
+    // Numeric label
+    let label = format!("{}", value);
+    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, font_scale, 973.0);
+}
+
 /// Draw the cursor verb indicator dot.
 fn draw_cursor_indicator(
     renderer: &mut Renderer,
@@ -1115,8 +1459,158 @@ impl ApplicationHandler for App {
         }
 
         // Create bitmap font
+        // TODO: Support custom font atlas via BitmapFont::from_atlas() when available.
+        // For now, always use the built-in pixel font.
         if let Some(renderer) = &mut self.renderer {
             self.bitmap_font = Some(BitmapFont::new(renderer));
+        }
+
+        // Load assets from project catalog (or fallback to test paths)
+        if let Some(ref catalog) = self.catalog {
+            // Load rooms from catalog
+            for entry in catalog.list(AssetType::Room) {
+                match self.scene_manager.load_room_from_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded room: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load room {}: {e}", entry.relative_path),
+                }
+            }
+
+            // Load dialogs from catalog
+            for entry in catalog.list(AssetType::Dialog) {
+                match self.dialog_engine.load_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded dialog: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load dialog {}: {e}", entry.relative_path),
+                }
+            }
+
+            // Load items from catalog
+            for entry in catalog.list(AssetType::Item) {
+                match self.item_registry.load_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded item: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load item {}: {e}", entry.relative_path),
+                }
+            }
+        } else {
+            // Fallback: scan test directories for assets
+            let test_rooms = std::path::Path::new("test_rooms");
+            if test_rooms.is_dir() {
+                for entry in std::fs::read_dir(test_rooms).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("ron") {
+                        match self.scene_manager.load_room_from_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded room: {id}"),
+                            Err(e) => log::warn!("Failed to load room {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
+            let test_dialogs = std::path::Path::new("test_data/dialogs");
+            if test_dialogs.is_dir() {
+                for entry in std::fs::read_dir(test_dialogs).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                        match self.dialog_engine.load_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded dialog: {id}"),
+                            Err(e) => log::warn!("Failed to load dialog {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
+            let test_items = std::path::Path::new("test_data/items");
+            if test_items.is_dir() {
+                for entry in std::fs::read_dir(test_items).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                        match self.item_registry.load_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded item: {id}"),
+                            Err(e) => log::warn!("Failed to load item {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Set the starting room
+        if let Some(ref ctx) = self.project_ctx {
+            let start = ctx.start_room();
+            if !start.is_empty() {
+                self.scene_manager.set_current_room(start);
+            } else if self.scene_manager.room_count() > 0 {
+                // No start room specified -- pick first loaded room
+                self.scene_manager.set_current_room("tavern");
+            }
+        } else {
+            self.scene_manager.set_current_room("tavern");
+        }
+
+        log::info!(
+            "Loaded {} rooms, starting in '{}'",
+            self.scene_manager.room_count(),
+            self.scene_manager.current_room_id().unwrap_or("none"),
+        );
+
+        // Create menu overlay and panel textures from menu_theme colors
+        if let Some(ref ctx) = self.project_ctx {
+            let theme = ctx.menu_theme();
+            let bg = theme.bg_color;
+            let panel = theme.panel_color;
+            let bg_data = make_solid_texture(
+                1, 1,
+                (bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8,
+                (bg[2] * 255.0) as u8, (bg[3] * 255.0) as u8,
+            );
+            let panel_data = make_solid_texture(
+                1, 1,
+                (panel[0] * 255.0) as u8, (panel[1] * 255.0) as u8,
+                (panel[2] * 255.0) as u8, (panel[3] * 255.0) as u8,
+            );
+            if let Some(renderer) = &mut self.renderer {
+                self.menu_overlay_tex = renderer
+                    .create_texture_rgba(&bg_data, 1, 1)
+                    .expect("Failed to create menu overlay texture");
+                self.menu_panel_tex = renderer
+                    .create_texture_rgba(&panel_data, 1, 1)
+                    .expect("Failed to create menu panel texture");
+            }
+        } else {
+            // Fallback: use default theme colors
+            let theme = MenuTheme::default();
+            let bg = theme.bg_color;
+            let panel = theme.panel_color;
+            let bg_data = make_solid_texture(
+                1, 1,
+                (bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8,
+                (bg[2] * 255.0) as u8, (bg[3] * 255.0) as u8,
+            );
+            let panel_data = make_solid_texture(
+                1, 1,
+                (panel[0] * 255.0) as u8, (panel[1] * 255.0) as u8,
+                (panel[2] * 255.0) as u8, (panel[3] * 255.0) as u8,
+            );
+            if let Some(renderer) = &mut self.renderer {
+                self.menu_overlay_tex = renderer
+                    .create_texture_rgba(&bg_data, 1, 1)
+                    .expect("Failed to create menu overlay texture");
+                self.menu_panel_tex = renderer
+                    .create_texture_rgba(&panel_data, 1, 1)
+                    .expect("Failed to create menu panel texture");
+            }
+        }
+
+        // Start file watcher for hot reload
+        if let Some(ref ctx) = self.project_ctx {
+            let rooms = ctx.rooms_dir();
+            let dialogs = ctx.dialogs_dir();
+            let items = ctx.items_dir();
+            match FileWatcher::new(&[&rooms, &dialogs, &items]) {
+                Ok(w) => {
+                    log::info!("File watcher started for hot reload");
+                    self.watcher = Some(w);
+                }
+                Err(e) => {
+                    log::warn!("File watcher failed to start, hot reload disabled: {e}");
+                }
+            }
         }
 
         // Set up the initial room
@@ -1178,18 +1672,101 @@ impl ApplicationHandler for App {
                 let dt = now.duration_since(self.last_time).as_secs_f32().min(0.1);
                 self.last_time = now;
 
-                // -- Quit --
-                if self.input.is_key_pressed(KeyCode::Escape) {
-                    if self.mode != InteractionMode::Explore {
-                        // Escape closes any overlay
-                        self.mode = InteractionMode::Explore;
-                        self.active_text_box = None;
-                        self.verb_state.coin_visible = false;
-                        self.inv_selected_slot = None;
-                    } else {
-                        self.event_bus.emit(EngineEvent::Shutdown);
-                        self.should_quit = true;
+                // -- Hot reload polling --
+                if let Some(ref mut watcher) = self.watcher {
+                    let changes = watcher.poll();
+                    for change in changes {
+                        if change.change_type == virelai_asset::watcher::ChangeType::Removed {
+                            continue;
+                        }
+                        let path = &change.path;
+                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+                        if let Some(ref ctx) = self.project_ctx {
+                            let is_room = path.starts_with(ctx.rooms_dir()) && ext == "ron";
+                            let is_dialog = path.starts_with(ctx.dialogs_dir()) && ext == "toml";
+                            let is_item = path.starts_with(ctx.items_dir()) && ext == "toml";
+
+                            if is_room {
+                                match self.scene_manager.load_room_from_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded room: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Room,
+                                        });
+                                        if self.scene_manager.current_room_id() == Some(&id) {
+                                            self.setup_room();
+                                        }
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            } else if is_dialog {
+                                match self.dialog_engine.load_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded dialog: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Dialog,
+                                        });
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            } else if is_item {
+                                match self.item_registry.load_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded item: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Item,
+                                        });
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            }
+                        }
                     }
+                }
+
+                // -- Escape handling --
+                if self.input.is_key_pressed(KeyCode::Escape) {
+                    match self.mode {
+                        InteractionMode::OptionsMenu => {
+                            // Close menu, save settings
+                            self.mode = InteractionMode::Explore;
+                            if let (Some(ref ctx), Some(ref resolved)) =
+                                (&self.project_ctx, &self.resolved_settings)
+                            {
+                                let settings = resolved.to_player_settings();
+                                let path = ctx.saves_dir().join("settings.toml");
+                                if let Err(e) = settings.save_to_file(&path) {
+                                    log::warn!("Failed to save settings: {e}");
+                                }
+                            }
+                        }
+                        InteractionMode::Explore => {
+                            // Open options menu instead of quitting
+                            self.mode = InteractionMode::OptionsMenu;
+                            self.options_tab = 0;
+                        }
+                        _ => {
+                            // Close any other overlay
+                            self.mode = InteractionMode::Explore;
+                            self.active_text_box = None;
+                            self.verb_state.coin_visible = false;
+                            self.inv_selected_slot = None;
+                        }
+                    }
+                }
+
+                // -- F5 Quick Save --
+                if self.input.is_key_pressed(KeyCode::F5) && self.mode == InteractionMode::Explore {
+                    self.perform_save(0);
+                }
+
+                // -- F9 Quick Load --
+                if self.input.is_key_pressed(KeyCode::F9) && self.mode == InteractionMode::Explore {
+                    self.perform_load(0);
                 }
 
                 // -- Tab toggles inventory --
@@ -1326,6 +1903,186 @@ impl ApplicationHandler for App {
                             self.mode = InteractionMode::Explore;
                         }
                     }
+
+                    #[allow(clippy::manual_range_contains)]
+                    InteractionMode::OptionsMenu => {
+                        // Options menu click handling
+                        if self.input.is_mouse_pressed(MouseButton::Left) {
+                            let mx = screen_mouse.x;
+                            let my = screen_mouse.y;
+
+                            // Tab clicks
+                            if my >= MENU_TAB_Y && my < MENU_TAB_Y + MENU_TAB_HEIGHT {
+                                let tab_width = 120.0;
+                                for i in 0..3 {
+                                    let tx = MENU_PANEL_X + 20.0 + i as f32 * tab_width;
+                                    if mx >= tx && mx < tx + tab_width {
+                                        self.options_tab = i as usize;
+                                    }
+                                }
+                            }
+
+                            // Quit button
+                            let quit_y = MENU_PANEL_Y + MENU_PANEL_H - 50.0;
+                            if my >= quit_y
+                                && my < quit_y + 30.0
+                                && mx >= MENU_LABEL_X
+                                && mx < MENU_LABEL_X + 200.0
+                            {
+                                self.event_bus.emit(EngineEvent::Shutdown);
+                                self.should_quit = true;
+                            }
+
+                            // Display tab: Resolution cycle, Fullscreen toggle
+                            if self.options_tab == 0 {
+                                let res_y = MENU_CONTENT_Y;
+                                if my >= res_y && my < res_y + MENU_ROW_HEIGHT {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let current =
+                                            (resolved.display_width(), resolved.display_height());
+                                        let idx = COMMON_RESOLUTIONS
+                                            .iter()
+                                            .position(|r| *r == current)
+                                            .unwrap_or(0);
+                                        let new_idx = if mx < MENU_VALUE_X + 30.0 {
+                                            if idx == 0 {
+                                                COMMON_RESOLUTIONS.len() - 1
+                                            } else {
+                                                idx - 1
+                                            }
+                                        } else {
+                                            (idx + 1) % COMMON_RESOLUTIONS.len()
+                                        };
+                                        let (w, h) = COMMON_RESOLUTIONS[new_idx];
+                                        resolved.set_display(w, h, resolved.fullscreen());
+                                        if let Some(ref window) = self.window {
+                                            let _ = window.request_inner_size(
+                                                winit::dpi::LogicalSize::new(w, h),
+                                            );
+                                        }
+                                    }
+                                }
+                                let fs_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                if my >= fs_y && my < fs_y + MENU_ROW_HEIGHT {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let new_fs = !resolved.fullscreen();
+                                        resolved.set_display(
+                                            resolved.display_width(),
+                                            resolved.display_height(),
+                                            new_fs,
+                                        );
+                                        if let Some(ref window) = self.window {
+                                            window.set_fullscreen(if new_fs {
+                                                Some(winit::window::Fullscreen::Borderless(None))
+                                            } else {
+                                                None
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Audio tab: Volume sliders
+                            if self.options_tab == 1 {
+                                let music_y = MENU_CONTENT_Y;
+                                let sfx_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                if my >= music_y
+                                    && my < music_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_music_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                                if my >= sfx_y
+                                    && my < sfx_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_sfx_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                            }
+
+                            // Custom tab: toggle/slider/choice clicks
+                            if self.options_tab == 2 {
+                                if let Some(ref ctx) = self.project_ctx {
+                                    let defs = ctx.custom_settings().to_vec();
+                                    for (i, def) in defs.iter().enumerate() {
+                                        let row_y =
+                                            MENU_CONTENT_Y + i as f32 * MENU_ROW_HEIGHT;
+                                        if my >= row_y && my < row_y + MENU_ROW_HEIGHT {
+                                            if let Some(ref mut resolved) =
+                                                self.resolved_settings
+                                            {
+                                                use virelai_project::settings::SettingValue;
+                                                match def.setting_type.as_str() {
+                                                    "toggle" => {
+                                                        let current =
+                                                            match resolved.get_custom(&def.id) {
+                                                                Some(SettingValue::Bool(b)) => b,
+                                                                _ => false,
+                                                            };
+                                                        resolved.set_custom(
+                                                            &def.id,
+                                                            SettingValue::Bool(!current),
+                                                        );
+                                                    }
+                                                    "slider" => {
+                                                        if mx >= MENU_VALUE_X
+                                                            && mx < MENU_VALUE_X + 150.0
+                                                        {
+                                                            let min = def.min.unwrap_or(0);
+                                                            let max = def.max.unwrap_or(10);
+                                                            let ratio = ((mx - MENU_VALUE_X)
+                                                                / 150.0)
+                                                                .clamp(0.0, 1.0);
+                                                            let val = min
+                                                                + ((max - min) as f32 * ratio)
+                                                                    as i32;
+                                                            resolved.set_custom(
+                                                                &def.id,
+                                                                SettingValue::Int(val),
+                                                            );
+                                                        }
+                                                    }
+                                                    "choice" => {
+                                                        let current =
+                                                            match resolved.get_custom(&def.id) {
+                                                                Some(SettingValue::Text(s)) => s,
+                                                                _ => String::new(),
+                                                            };
+                                                        if !def.options.is_empty() {
+                                                            let idx = def
+                                                                .options
+                                                                .iter()
+                                                                .position(|o| *o == current)
+                                                                .unwrap_or(0);
+                                                            let new_idx =
+                                                                (idx + 1) % def.options.len();
+                                                            resolved.set_custom(
+                                                                &def.id,
+                                                                SettingValue::Text(
+                                                                    def.options[new_idx].clone(),
+                                                                ),
+                                                            );
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // -- Path following --
@@ -1384,6 +2141,8 @@ impl ApplicationHandler for App {
 
                     if let Some((target_room, exit_id)) = exit_hit {
                         self.transition_to_room(&target_room, &exit_id);
+                        // Auto-save on room transition (slot 99)
+                        self.perform_save(99);
                     }
                 }
 
@@ -1507,6 +2266,30 @@ impl ApplicationHandler for App {
                         }
                     }
 
+                    // Options menu
+                    if self.mode == InteractionMode::OptionsMenu {
+                        if let Some(ref resolved) = &self.resolved_settings {
+                            let default_theme = MenuTheme::default();
+                            let (custom_defs, theme) = match &self.project_ctx {
+                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme()),
+                                None => (&[] as &[_], &default_theme),
+                            };
+                            if let Some(font) = &self.bitmap_font {
+                                draw_options_menu(
+                                    renderer,
+                                    font,
+                                    self.ui_tex,
+                                    self.menu_overlay_tex,
+                                    self.menu_panel_tex,
+                                    self.options_tab,
+                                    resolved,
+                                    custom_defs,
+                                    theme,
+                                );
+                            }
+                        }
+                    }
+
                     // Cursor indicator
                     if self.mode == InteractionMode::Explore {
                         draw_cursor_indicator(
@@ -1556,6 +2339,17 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Simple timestamp (no chrono dependency).
+fn chrono_timestamp() -> String {
+    format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    )
+}
+
 fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
     use winit::keyboard::KeyCode as WK;
     Some(match key {
@@ -1582,15 +2376,246 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("info"),
+    ).init();
 
+    let cli = Cli::parse();
+
+    match cli.command {
+        Some(Commands::Check { project }) => {
+            run_check(project);
+        }
+        Some(Commands::Run { project, release }) => {
+            run_game(project, release);
+        }
+        None => {
+            run_game(None, false);
+        }
+    }
+}
+
+fn run_game(project_flag: Option<String>, release: bool) {
     log::info!("Virelai Engine v{}", env!("CARGO_PKG_VERSION"));
+
+    // Discover project.toml
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let (project_ctx, catalog, resolved_settings, compress_saves) = if let Some(ref toml_path) =
+        project_toml
+    {
+        match ProjectContext::load(toml_path) {
+            Ok(ctx) => {
+                log::info!("Loaded project: {} v{}", ctx.project_name(), ctx.project_version());
+
+                // Scan asset catalog
+                let catalog = AssetCatalog::scan(
+                    ctx.root(),
+                    &ctx.rooms_dir(),
+                    &ctx.dialogs_dir(),
+                    &ctx.items_dir(),
+                    &ctx.art_dir(),
+                    &ctx.audio_dir(),
+                );
+                log::info!("Asset catalog: {} entries", catalog.count());
+
+                // Load player settings
+                let player_settings = PlayerSettings::load_from_file(&ctx.saves_dir().join("settings.toml"));
+
+                // Merge settings
+                let resolved = ResolvedSettings::merge(
+                    ctx.display_config(),
+                    ctx.audio_config(),
+                    &player_settings,
+                    ctx.custom_settings(),
+                );
+
+                let compress = ctx.build_config().compress_saves || release;
+
+                (Some(ctx), Some(catalog), Some(resolved), compress)
+            }
+            Err(e) => {
+                log::warn!("Failed to load project.toml: {e}");
+                (None, None, None, false)
+            }
+        }
+    } else {
+        log::warn!("No project.toml found, using fallback test data paths");
+        // Provide default resolved settings so the options menu works even in fallback mode
+        let resolved = ResolvedSettings::merge(
+            &virelai_project::config::DisplayConfig::default(),
+            &virelai_project::config::AudioConfig::default(),
+            &PlayerSettings::default(),
+            &[],
+        );
+        (None, None, Some(resolved), false)
+    };
 
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-
-    let mut app = App::new();
+    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves);
     event_loop.run_app(&mut app).expect("Event loop error");
-
     log::info!("Virelai Engine shut down cleanly");
+}
+
+fn run_check(project_path: Option<String>) {
+    use std::collections::HashSet;
+    use virelai_asset::validation::{validate, Severity};
+
+    // Find and load project
+    let project_toml = project_path
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let toml_path = match project_toml {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: No project.toml found");
+            std::process::exit(1);
+        }
+    };
+
+    let ctx = match ProjectContext::load(&toml_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai check: {} v{}",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    // Scan catalog
+    let catalog = AssetCatalog::scan(
+        ctx.root(),
+        &ctx.rooms_dir(),
+        &ctx.dialogs_dir(),
+        &ctx.items_dir(),
+        &ctx.art_dir(),
+        &ctx.audio_dir(),
+    );
+
+    let rooms = catalog.list(AssetType::Room);
+    let dialogs = catalog.list(AssetType::Dialog);
+    let items = catalog.list(AssetType::Item);
+    let textures = catalog.list(AssetType::Texture);
+    let audio = catalog.list(AssetType::Audio);
+
+    println!(
+        "Assets: {} rooms, {} dialogs, {} items, {} textures, {} audio",
+        rooms.len(),
+        dialogs.len(),
+        items.len(),
+        textures.len(),
+        audio.len()
+    );
+
+    // Load all data to extract IDs and references
+    let mut scene_manager = SceneManager::new();
+    let mut dialog_engine = DialogEngine::new();
+    let mut item_registry = ItemRegistry::new();
+
+    let mut known_rooms = HashSet::new();
+    let mut known_dialogs = HashSet::new();
+    let mut known_items = HashSet::new();
+    let mut known_hotspots = HashSet::new();
+    let mut exit_targets = Vec::new();
+    let mut dialog_refs = Vec::new();
+    let mut pickup_refs = Vec::new();
+    let mut use_on_refs = Vec::new();
+
+    for entry in &rooms {
+        match scene_manager.load_room_from_file(&entry.path) {
+            Ok(id) => {
+                if let Some(room) = scene_manager.room(&id) {
+                    for exit in &room.exits {
+                        exit_targets.push((id.clone(), exit.target_room.clone()));
+                    }
+                    for hotspot in &room.hotspots {
+                        known_hotspots.insert(hotspot.id.clone());
+                        if let Some(ref dialog_ref) = hotspot.dialog_ref {
+                            dialog_refs.push((id.clone(), dialog_ref.clone()));
+                        }
+                        if let Some(ref pickup_item) = hotspot.pickup_item {
+                            pickup_refs.push((id.clone(), pickup_item.clone()));
+                        }
+                    }
+                }
+                known_rooms.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load room {}: {e}", entry.relative_path),
+        }
+    }
+
+    for entry in &dialogs {
+        match dialog_engine.load_file(&entry.path) {
+            Ok(id) => {
+                known_dialogs.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load dialog {}: {e}", entry.relative_path),
+        }
+    }
+
+    for entry in &items {
+        match item_registry.load_file(&entry.path) {
+            Ok(id) => {
+                for use_on in item_registry.use_on_entries(&id) {
+                    use_on_refs.push((id.clone(), use_on.hotspot.clone()));
+                }
+                known_items.insert(id);
+            }
+            Err(e) => eprintln!("  Failed to load item {}: {e}", entry.relative_path),
+        }
+    }
+
+    // Collect all cataloged asset file paths for existence checking
+    let asset_files: Vec<(String, std::path::PathBuf)> = catalog
+        .list(AssetType::Texture)
+        .iter()
+        .chain(catalog.list(AssetType::Audio).iter())
+        .map(|e| (e.relative_path.clone(), e.path.clone()))
+        .collect();
+
+    // Run validation
+    let errors = validate(
+        &known_rooms,
+        &known_dialogs,
+        &known_items,
+        &exit_targets,
+        &dialog_refs,
+        &pickup_refs,
+        &use_on_refs,
+        &known_hotspots,
+        &asset_files,
+    );
+
+    let error_count = errors.iter().filter(|e| e.severity == Severity::Error).count();
+    let warning_count = errors
+        .iter()
+        .filter(|e| e.severity == Severity::Warning)
+        .count();
+
+    if errors.is_empty() {
+        println!("All references valid");
+    } else {
+        for err in &errors {
+            let prefix = match err.severity {
+                Severity::Error => "ERROR",
+                Severity::Warning => "WARN ",
+            };
+            println!("  {} [{}] {}", prefix, err.source_file, err.message);
+        }
+    }
+
+    println!("\nResult: {} errors, {} warnings", error_count, warning_count);
+
+    if error_count > 0 {
+        std::process::exit(1);
+    }
 }

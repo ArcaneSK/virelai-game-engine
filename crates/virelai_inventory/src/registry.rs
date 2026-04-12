@@ -50,6 +50,11 @@ impl ItemRegistry {
         None
     }
 
+    /// Get all use_on entries for an item. Used by validation to check cross-references.
+    pub fn use_on_entries(&self, item_id: &str) -> &[ItemUseOn] {
+        self.items.get(item_id).map(|f| f.use_on.as_slice()).unwrap_or(&[])
+    }
+
     /// Find a use_on entry for an item on a specific hotspot.
     pub fn find_use_on(&self, item_id: &str, hotspot_id: &str) -> Option<&ItemUseOn> {
         self.items

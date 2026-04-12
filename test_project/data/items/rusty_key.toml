@@ -1,0 +1,16 @@
+[item]
+id = "rusty_key"
+name = "Rusty Key"
+description = "An old, rusty key. Wonder what it opens?"
+icon = "rusty_key.png"
+
+[[combinations]]
+with = "oil_can"
+result = "oiled_key"
+text = "You oil the rusty key. It looks much better now."
+
+[[use_on]]
+hotspot = "locked_chest"
+text = "You unlock the chest with the key!"
+sets = ["chest_opened"]
+removes_item = true

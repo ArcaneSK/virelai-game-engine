@@ -1,0 +1,12 @@
+[package]
+name = "virelai_asset"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+notify.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

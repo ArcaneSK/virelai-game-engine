@@ -23,6 +23,11 @@ impl FlagStore {
     pub fn check_all(&self, conditions: &[String]) -> bool {
         conditions.iter().all(|key| self.get(key))
     }
+
+    /// Get a reference to all flags. Used for serialization (save system).
+    pub fn all_flags(&self) -> &HashMap<String, bool> {
+        &self.flags
+    }
 }
 
 impl Default for FlagStore {
@@ -79,5 +84,16 @@ mod tests {
         assert!(store.get("has_key"));
         store.set("has_key", false);
         assert!(!store.get("has_key"));
+    }
+
+    #[test]
+    fn all_flags_returns_all() {
+        let mut store = FlagStore::new();
+        store.set("a", true);
+        store.set("b", false);
+        let flags = store.all_flags();
+        assert_eq!(flags.len(), 2);
+        assert_eq!(flags.get("a"), Some(&true));
+        assert_eq!(flags.get("b"), Some(&false));
     }
 }
