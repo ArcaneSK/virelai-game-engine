@@ -1031,7 +1031,7 @@ impl App {
                         if let Some(node) = node {
                             let available =
                                 self.dialog_engine.available_choices(node, &self.flags);
-                            if let Some(&(original_idx, ref choice)) = available.get(display_idx) {
+                            if let Some(&(original_idx, choice)) = available.get(display_idx) {
                                 // Track player choice in conversation history (dedup guard)
                                 self.push_conversation_turn("player".to_string(), choice.text.clone());
                                 self.event_bus.emit(EngineEvent::DialogChoiceSelected {
