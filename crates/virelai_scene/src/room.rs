@@ -40,6 +40,14 @@ pub struct HotspotDef {
     pub region: (f32, f32, f32, f32),
     pub walk_to: Option<(f32, f32)>,
     pub actions: HashMap<String, String>,
+    #[serde(default)]
+    pub dialog_ref: Option<String>,
+    #[serde(default)]
+    pub pickup_item: Option<String>,
+    #[serde(default)]
+    pub visible_when: Vec<String>,
+    #[serde(default)]
+    pub interactable_when: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

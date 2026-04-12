@@ -221,6 +221,10 @@ impl App {
                 region: Rect::new(hd.region.0, hd.region.1, hd.region.2, hd.region.3),
                 walk_to: hd.walk_to.map(|(x, y)| Vector2::new(x, y)),
                 actions: hd.actions.clone(),
+                dialog_ref: hd.dialog_ref.clone(),
+                pickup_item: hd.pickup_item.clone(),
+                visible_when: hd.visible_when.clone(),
+                interactable_when: hd.interactable_when.clone(),
             })
             .collect();
         log::info!("HotspotMap built with {} hotspots", hotspots.len());

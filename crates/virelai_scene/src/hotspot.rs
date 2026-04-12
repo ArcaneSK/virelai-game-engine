@@ -7,6 +7,10 @@ pub struct Hotspot {
     pub region: Rect,
     pub walk_to: Option<Vector2>,
     pub actions: HashMap<String, String>,
+    pub dialog_ref: Option<String>,
+    pub pickup_item: Option<String>,
+    pub visible_when: Vec<String>,
+    pub interactable_when: Vec<String>,
 }
 
 pub struct HotspotMap {
