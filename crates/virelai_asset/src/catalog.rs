@@ -1,1 +1,122 @@
-// Asset catalog — implemented in Task 7
+use std::path::{Path, PathBuf};
+
+/// The type of an asset in the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetType {
+    Room,
+    Dialog,
+    Item,
+    Texture,
+    Audio,
+}
+
+/// A single asset entry in the catalog.
+#[derive(Debug, Clone)]
+pub struct AssetEntry {
+    /// Absolute path on disk.
+    pub path: PathBuf,
+    /// Path relative to project root (always uses forward slashes).
+    pub relative_path: String,
+    /// Asset type, classified by extension and directory.
+    pub asset_type: AssetType,
+}
+
+/// In-memory catalog of all project assets, organized by type.
+pub struct AssetCatalog {
+    entries: Vec<AssetEntry>,
+}
+
+impl AssetCatalog {
+    /// Scan project directories and classify files by extension and location.
+    pub fn scan(
+        project_root: &Path,
+        rooms_dir: &Path,
+        dialogs_dir: &Path,
+        items_dir: &Path,
+        art_dir: &Path,
+        audio_dir: &Path,
+    ) -> Self {
+        let mut entries = Vec::new();
+        Self::scan_dir(project_root, rooms_dir, "ron", AssetType::Room, &mut entries);
+        Self::scan_dir(project_root, dialogs_dir, "toml", AssetType::Dialog, &mut entries);
+        Self::scan_dir(project_root, items_dir, "toml", AssetType::Item, &mut entries);
+        Self::scan_dir(project_root, art_dir, "png", AssetType::Texture, &mut entries);
+        Self::scan_dir(project_root, audio_dir, "ogg", AssetType::Audio, &mut entries);
+        Self { entries }
+    }
+
+    /// Re-scan directories to pick up new/removed files.
+    pub fn rescan(
+        &mut self,
+        project_root: &Path,
+        rooms_dir: &Path,
+        dialogs_dir: &Path,
+        items_dir: &Path,
+        art_dir: &Path,
+        audio_dir: &Path,
+    ) {
+        self.entries.clear();
+        Self::scan_dir(project_root, rooms_dir, "ron", AssetType::Room, &mut self.entries);
+        Self::scan_dir(project_root, dialogs_dir, "toml", AssetType::Dialog, &mut self.entries);
+        Self::scan_dir(project_root, items_dir, "toml", AssetType::Item, &mut self.entries);
+        Self::scan_dir(project_root, art_dir, "png", AssetType::Texture, &mut self.entries);
+        Self::scan_dir(project_root, audio_dir, "ogg", AssetType::Audio, &mut self.entries);
+    }
+
+    /// List all assets of a given type.
+    pub fn list(&self, asset_type: AssetType) -> Vec<&AssetEntry> {
+        self.entries.iter().filter(|e| e.asset_type == asset_type).collect()
+    }
+
+    /// Find an asset by its relative path (forward-slash normalized).
+    pub fn find(&self, relative_path: &str) -> Option<&AssetEntry> {
+        self.entries.iter().find(|e| e.relative_path == relative_path)
+    }
+
+    /// Total number of cataloged assets.
+    pub fn count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Walk a directory, adding files matching the extension as the given type.
+    fn scan_dir(
+        project_root: &Path,
+        dir: &Path,
+        extension: &str,
+        asset_type: AssetType,
+        entries: &mut Vec<AssetEntry>,
+    ) {
+        if !dir.is_dir() {
+            return;
+        }
+        Self::walk_dir(project_root, dir, extension, asset_type, entries);
+    }
+
+    fn walk_dir(
+        project_root: &Path,
+        dir: &Path,
+        extension: &str,
+        asset_type: AssetType,
+        entries: &mut Vec<AssetEntry>,
+    ) {
+        let read_dir = match std::fs::read_dir(dir) {
+            Ok(d) => d,
+            Err(_) => return,
+        };
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                Self::walk_dir(project_root, &path, extension, asset_type, entries);
+            } else if path.extension().and_then(|e| e.to_str()) == Some(extension) {
+                if let Ok(rel) = path.strip_prefix(project_root) {
+                    let relative_path = rel.to_string_lossy().replace('\\', "/");
+                    entries.push(AssetEntry {
+                        path: path.clone(),
+                        relative_path,
+                        asset_type,
+                    });
+                }
+            }
+        }
+    }
+}
