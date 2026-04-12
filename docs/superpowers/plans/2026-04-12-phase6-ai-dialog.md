@@ -206,6 +206,7 @@ git commit -m "feat: add AIGenerationStarted and AIGenerationFailed engine event
 
 **Files:**
 - Modify: `crates/virelai_dialog/src/dialog.rs`
+- Modify: `crates/virelai_dialog/src/engine.rs`
 - Modify: `crates/virelai_dialog/tests/dialog_test.rs`
 
 This task has a **BREAKING CHANGE**: `DialogNode.text` changes from `String` to `Option<String>`. All downstream code that reads `node.text` must be updated (handled in Task 10).
@@ -297,7 +298,19 @@ let next_id = match node.node_type {
 };
 ```
 
-- [ ] **Step 6: Verify existing tests still pass**
+- [ ] **Step 6: Add get_dialog_file() accessor to DialogEngine**
+
+In `crates/virelai_dialog/src/engine.rs`, add a public method to `impl DialogEngine`:
+
+```rust
+pub fn get_dialog_file(&self, character_id: &str) -> Option<&DialogFile> {
+    self.dialogs.get(character_id)
+}
+```
+
+This is needed by the game loop (Task 10) to access `AIProfile` data for prompt building.
+
+- [ ] **Step 7: Verify existing tests still pass**
 
 Run: `cargo test -p virelai_dialog`
 
@@ -321,7 +334,7 @@ assert_eq!(node.unwrap().text.as_deref(), Some("Welcome to the tavern!"));
 
 Choice text fields (`DialogChoice.text`) remain `String` -- no change needed for those assertions (line 74).
 
-- [ ] **Step 7: Write new tests for AI node parsing**
+- [ ] **Step 8: Write new tests for AI node parsing**
 
 Add to `crates/virelai_dialog/tests/dialog_test.rs`:
 
@@ -420,12 +433,12 @@ text = "Goodbye."
 }
 ```
 
-- [ ] **Step 8: Run tests**
+- [ ] **Step 9: Run tests**
 
 Run: `cargo test -p virelai_dialog`
 Expected: all tests pass
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
 git add crates/virelai_dialog/
@@ -1040,8 +1053,11 @@ pub struct HttpBackend {
 }
 
 impl HttpBackend {
-    pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
-        let client = reqwest::blocking::Client::new();
+    pub fn new(base_url: String, api_key: Option<String>, model: String, timeout_secs: u32) -> Self {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(timeout_secs as u64))
+            .build()
+            .unwrap_or_default();
         Self { base_url, api_key, model, client }
     }
 
@@ -1309,6 +1325,7 @@ Add to the imports section at the top of `src/main.rs`:
 
 ```rust
 use std::sync::mpsc;
+use std::time::Instant;
 use virelai_ai::{AIContext, DialogTurn, HttpBackend, generate_response};
 use virelai_ai::backend::AIBackend;
 use virelai_project::config::AIConfig;
@@ -1333,6 +1350,20 @@ struct AIGenerationResponse {
 }
 ```
 
+Add a helper method to `App` to prevent duplicate conversation history entries:
+
+```rust
+/// Push a dialog turn to conversation history, skipping if it duplicates the last entry.
+fn push_conversation_turn(&mut self, speaker: String, text: String) {
+    let dominated = matches!(self.conversation_history.last(), Some(last) if last.speaker == speaker && last.text == text);
+    if !dominated {
+        self.conversation_history.push(DialogTurn { speaker, text });
+    }
+}
+```
+
+**All conversation history pushes below use `self.push_conversation_turn()` instead of pushing directly.**
+
 - [ ] **Step 3: Add new fields to App struct**
 
 Add these fields to the `App` struct after the `dialog_state` field:
@@ -1344,6 +1375,7 @@ ai_response_rx: Option<mpsc::Receiver<AIGenerationResponse>>,
 waiting_for_ai: bool,
 ai_wait_start: Option<Instant>,
 ai_timeout_secs: u32,
+ai_max_tokens: u32,
 ai_config_enabled: bool,
 conversation_history: Vec<DialogTurn>,
 ```
@@ -1356,6 +1388,7 @@ ai_response_rx: None,
 waiting_for_ai: false,
 ai_wait_start: None,
 ai_timeout_secs: 5,
+ai_max_tokens: 200,
 ai_config_enabled: false,
 conversation_history: Vec::new(),
 ```
@@ -1369,6 +1402,7 @@ In the initialization section of `App` (where the project context is loaded and 
 if let Some(ref ctx) = project_ctx {
     let ai_cfg = &ctx.config().ai;
     app.ai_timeout_secs = ai_cfg.timeout_secs;
+    app.ai_max_tokens = ai_cfg.max_tokens;
     app.ai_config_enabled = ai_cfg.enabled;
 
     if ai_cfg.enabled {
@@ -1382,7 +1416,7 @@ if let Some(ref ctx) = project_ctx {
         } else {
             let base_url = ai_cfg.base_url.clone();
             let model = ai_cfg.model.clone();
-            let max_tokens = ai_cfg.max_tokens;
+            let timeout_secs = ai_cfg.timeout_secs;
 
             let (req_tx, req_rx) = mpsc::channel::<AIGenerationRequest>();
             let (resp_tx, resp_rx) = mpsc::channel::<AIGenerationResponse>();
@@ -1391,7 +1425,7 @@ if let Some(ref ctx) = project_ctx {
             app.ai_response_rx = Some(resp_rx);
 
             std::thread::spawn(move || {
-                let backend = HttpBackend::new(base_url, api_key, model);
+                let backend = HttpBackend::new(base_url, api_key, model, timeout_secs);
                 while let Ok(request) = req_rx.recv() {
                     let result = generate_response(
                         &request.context,
@@ -1444,6 +1478,20 @@ node.text.as_deref().unwrap_or(""),
 
 - [ ] **Step 6: Handle Ai nodes in update_dialog_text_box()**
 
+**Borrow checker note:** The pattern `self.send_ai_request(&node)` where `node` came from `self.dialog_engine.get_node()` creates conflicting borrows -- an immutable borrow of `self` (via the node reference) and a mutable borrow of `self` (via `send_ai_request(&mut self)`). The fix: extract needed data from the node into local variables BEFORE calling `send_ai_request`, and change `send_ai_request` to take those individual fields instead of `&DialogNode`:
+
+```rust
+// Extract data before mutable borrow
+let node_id = node.id.clone();
+let node_constraints = node.constraints.clone();
+let node_fallback = node.fallback.clone();
+let ai_profile_data = self.dialog_engine.get_dialog_file(&state_char_id)
+    .and_then(|f| f.ai_profile.as_ref())
+    .cloned();
+// Now safe to call mutable method
+self.send_ai_request(node_id, node_constraints, ai_profile_data);
+```
+
 In the `match node.node_type` block inside `update_dialog_text_box()`, add handling for `NodeType::Ai`:
 
 ```rust
@@ -1453,7 +1501,11 @@ NodeType::Ai => {
         // Trigger AI generation -- handled in the frame update loop
         // For now, show "thinking" placeholder
         if !self.waiting_for_ai {
-            self.send_ai_request(&node);
+            // Extract node data before mutable borrow (see borrow checker note above)
+            let node_id = node.id.clone();
+            let node_constraints = node.constraints.clone();
+            let node_fallback = node.fallback.clone();
+            self.send_ai_request(node_id, node_constraints);
         }
         // Display thinking animation
         let tb = TextBox::new(
@@ -1465,11 +1517,8 @@ NodeType::Ai => {
     } else {
         // AI disabled or node disabled -- use fallback
         let text = node.fallback.as_deref().unwrap_or("...");
-        // Track in conversation history
-        self.conversation_history.push(DialogTurn {
-            speaker: node.id.clone(),
-            text: text.to_string(),
-        });
+        // Track in conversation history (dedup guard)
+        self.push_conversation_turn(node.id.clone(), text.to_string());
         let tb = TextBox::new(
             Rect::new(140.0, 480.0, 1000.0, 140.0),
             text,
@@ -1485,7 +1534,9 @@ NodeType::Ai => {
 Add a new method to `App`:
 
 ```rust
-fn send_ai_request(&mut self, node: &virelai_dialog::dialog::DialogNode) {
+/// Takes individual fields instead of &DialogNode to avoid borrow checker conflicts.
+/// The caller extracts node data into locals before calling this mutable method.
+fn send_ai_request(&mut self, node_id: String, node_constraints: Option<String>) {
     let character_id = match &self.dialog_state {
         Some(s) => s.character_id.clone(),
         None => return,
@@ -1515,45 +1566,25 @@ fn send_ai_request(&mut self, node: &virelai_dialog::dialog::DialogNode) {
         conversation_history: self.conversation_history.clone(),
         game_flags: self.flags.all_flags().clone(),
         player_inventory: self.inventory.items().to_vec(),
-        node_constraints: node.constraints.clone(),
+        node_constraints,
     };
 
     if let Some(ref tx) = self.ai_request_tx {
         let _ = tx.send(AIGenerationRequest {
-            node_id: node.id.clone(),
+            node_id: node_id.clone(),
             context,
-            max_tokens: self.ai_timeout_secs, // This should be max_tokens from config
+            max_tokens: self.ai_max_tokens,
         });
         self.waiting_for_ai = true;
         self.ai_wait_start = Some(Instant::now());
         self.event_bus.emit(EngineEvent::AIGenerationStarted {
-            node_id: node.id.clone(),
+            node_id,
         });
     }
 }
 ```
 
-**Important:** The `max_tokens` field in `AIGenerationRequest` should come from the project config, not `ai_timeout_secs`. Store `ai_max_tokens: u32` as another `App` field (initialized from `ai_cfg.max_tokens`) and use it here. Fix during implementation:
-
-```rust
-// Add to App struct:
-ai_max_tokens: u32,
-// Initialize:
-ai_max_tokens: 200,
-// In AI setup:
-app.ai_max_tokens = ai_cfg.max_tokens;
-// In send_ai_request:
-max_tokens: self.ai_max_tokens,
-```
-
-**Note:** This method calls `self.dialog_engine.get_dialog_file(&character_id)` which does not currently exist. Add a public method to `DialogEngine`:
-
-```rust
-// In crates/virelai_dialog/src/engine.rs, add to impl DialogEngine:
-pub fn get_dialog_file(&self, character_id: &str) -> Option<&DialogFile> {
-    self.dialogs.get(character_id)
-}
-```
+**Note:** This method calls `self.dialog_engine.get_dialog_file(&character_id)` which was added in Task 3 Step 6.
 
 - [ ] **Step 8: Poll AI responses in the frame update loop**
 
@@ -1612,12 +1643,9 @@ fn handle_ai_success(&mut self, text: &str) {
     self.waiting_for_ai = false;
     self.ai_wait_start = None;
 
-    // Add to conversation history
+    // Add to conversation history (dedup guard)
     if let Some(ref state) = self.dialog_state {
-        self.conversation_history.push(DialogTurn {
-            speaker: state.character_id.clone(),
-            text: text.to_string(),
-        });
+        self.push_conversation_turn(state.character_id.clone(), text.to_string());
     }
 
     // Display the generated text
@@ -1649,12 +1677,9 @@ fn handle_ai_failure(&mut self, reason: &str) {
     });
     let text = fallback.as_deref().unwrap_or("...");
 
-    // Add to conversation history
+    // Add to conversation history (dedup guard)
     if let Some(ref state) = self.dialog_state {
-        self.conversation_history.push(DialogTurn {
-            speaker: state.character_id.clone(),
-            text: text.to_string(),
-        });
+        self.push_conversation_turn(state.character_id.clone(), text.to_string());
 
         self.event_bus.emit(EngineEvent::AIGenerationFailed {
             node_id: state.current_node_id.clone(),
@@ -1707,12 +1732,9 @@ In `update_dialog_text_box()`, add conversation history tracking for Say nodes:
 ```rust
 NodeType::Say => {
     let text = node.text.as_deref().unwrap_or("");
-    // Track in conversation history
+    // Track in conversation history (dedup guard)
     if let Some(ref state) = self.dialog_state {
-        self.conversation_history.push(DialogTurn {
-            speaker: state.character_id.clone(),
-            text: text.to_string(),
-        });
+        self.push_conversation_turn(state.character_id.clone(), text.to_string());
     }
     let tb = TextBox::new(
         Rect::new(140.0, 480.0, 1000.0, 140.0),
@@ -1735,11 +1757,8 @@ Some(NodeType::Choice) => {
             if let Some(node) = node {
                 let available = self.dialog_engine.available_choices(node, &self.flags);
                 if let Some(&(original_idx, ref choice)) = available.get(display_idx) {
-                    // Track player choice in conversation history
-                    self.conversation_history.push(DialogTurn {
-                        speaker: "player".to_string(),
-                        text: choice.text.clone(),
-                    });
+                    // Track player choice in conversation history (dedup guard)
+                    self.push_conversation_turn("player".to_string(), choice.text.clone());
                     self.event_bus.emit(EngineEvent::DialogChoiceSelected {
                         choice_index: original_idx,
                     });
@@ -1783,7 +1802,7 @@ Fix any remaining compilation errors. Common issues:
 - [ ] **Step 15: Commit**
 
 ```bash
-git add src/main.rs crates/virelai_dialog/src/engine.rs
+git add src/main.rs
 git commit -m "feat: integrate AI dialog thread with game loop, conversation history, and thinking animation"
 ```
 
