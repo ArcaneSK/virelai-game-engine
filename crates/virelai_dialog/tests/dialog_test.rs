@@ -1,4 +1,6 @@
 use virelai_dialog::dialog::{DialogFile, NodeType};
+use virelai_dialog::engine::DialogEngine;
+use virelai_core::FlagStore;
 
 const SAMPLE_DIALOG: &str = r#"
 [meta]
@@ -118,4 +120,130 @@ text = "Move along."
     let dialog: DialogFile = toml::from_str(toml_str).expect("Failed to parse TOML");
     assert_eq!(dialog.meta.character_id, "guard");
     assert!(dialog.meta.portrait.is_none());
+}
+
+const ENGINE_DIALOG: &str = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Welcome to the tavern!"
+next = "greeting_choices"
+
+[[nodes]]
+id = "greeting_choices"
+type = "choice"
+text = "What'll it be?"
+choices = [
+    { text = "Tell me about the ship", next = "ship_talk" },
+    { text = "I need a room", next = "room_talk", requires = ["has_coin"] },
+    { text = "Goodbye", next = "goodbye" },
+]
+
+[[nodes]]
+id = "ship_talk"
+type = "say"
+text = "Aye, a fine vessel she was..."
+next = "greeting_choices"
+sets = ["talked_about_ship"]
+
+[[nodes]]
+id = "room_talk"
+type = "say"
+text = "That'll be one coin."
+next = "goodbye"
+
+[[nodes]]
+id = "goodbye"
+type = "say"
+text = "Safe travels!"
+"#;
+
+#[test]
+fn engine_load_and_start_dialog() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let state = engine.start_dialog("innkeeper", "greeting");
+    assert!(state.is_some());
+    let state = state.unwrap();
+    assert_eq!(state.character_id, "innkeeper");
+    assert_eq!(state.current_node_id, "greeting");
+    assert!(!state.finished);
+}
+
+#[test]
+fn engine_start_nonexistent_character() {
+    let engine = DialogEngine::new();
+    let state = engine.start_dialog("nobody", "greeting");
+    assert!(state.is_none());
+}
+
+#[test]
+fn engine_get_node() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let node = engine.get_node("innkeeper", "greeting");
+    assert!(node.is_some());
+    assert_eq!(node.unwrap().text, "Welcome to the tavern!");
+}
+
+#[test]
+fn advance_say_node_goes_to_next() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let mut state = engine.start_dialog("innkeeper", "greeting").unwrap();
+    state.advance(0, &engine);
+    assert_eq!(state.current_node_id, "greeting_choices");
+    assert!(!state.finished);
+}
+
+#[test]
+fn advance_choice_node_uses_choice_index() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let mut state = engine.start_dialog("innkeeper", "greeting").unwrap();
+    state.advance(0, &engine); // greeting -> greeting_choices
+    state.advance(0, &engine); // Select "Tell me about the ship"
+    assert_eq!(state.current_node_id, "ship_talk");
+}
+
+#[test]
+fn advance_to_end_sets_finished() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let mut state = engine.start_dialog("innkeeper", "greeting").unwrap();
+    state.advance(0, &engine); // greeting -> greeting_choices
+    state.advance(2, &engine); // "Goodbye" -> goodbye
+    assert_eq!(state.current_node_id, "goodbye");
+    assert!(!state.finished);
+    state.advance(0, &engine); // goodbye (no next) -> finished
+    assert!(state.finished);
+}
+
+#[test]
+fn available_choices_filters_by_flags() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let node = engine.get_node("innkeeper", "greeting_choices").unwrap();
+
+    let flags = FlagStore::new();
+    let choices = engine.available_choices(node, &flags);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(choices[0].0, 0);
+    assert_eq!(choices[1].0, 2);
+
+    let mut flags = FlagStore::new();
+    flags.set("has_coin", true);
+    let choices = engine.available_choices(node, &flags);
+    assert_eq!(choices.len(), 3);
+}
+
+#[test]
+fn get_sets_from_node() {
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(ENGINE_DIALOG).unwrap();
+    let node = engine.get_node("innkeeper", "ship_talk").unwrap();
+    assert_eq!(node.sets, vec!["talked_about_ship".to_string()]);
 }
