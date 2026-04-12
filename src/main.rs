@@ -30,9 +30,11 @@ enum Commands {
     },
 }
 
+use virelai_asset::catalog::{AssetCatalog, AssetType};
+use virelai_asset::watcher::FileWatcher;
 use virelai_project::config::MenuTheme;
-use virelai_project::context::ProjectContext;
-use virelai_project::settings::ResolvedSettings;
+use virelai_project::context::{discover_project_toml, ProjectContext};
+use virelai_project::settings::{PlayerSettings, ResolvedSettings};
 
 use virelai_anim::animation::{AnimFrame, Animation};
 use virelai_anim::sprite_sheet::SpriteSheet;
@@ -235,16 +237,22 @@ struct App {
 
     // Project context (None in fallback mode)
     project_ctx: Option<ProjectContext>,
+    catalog: Option<AssetCatalog>,
     resolved_settings: Option<ResolvedSettings>,
-    #[allow(dead_code)] // used in Task 13 save/load
     compress_saves: bool,
+    watcher: Option<FileWatcher>,
 
     // Timing
     last_time: Instant,
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(
+        project_ctx: Option<ProjectContext>,
+        catalog: Option<AssetCatalog>,
+        resolved_settings: Option<ResolvedSettings>,
+        compress_saves: bool,
+    ) -> Self {
         let mut event_bus = EventBus::new();
         event_bus.subscribe(EventPriority::System, |event: &EngineEvent| {
             match event {
@@ -271,21 +279,8 @@ impl App {
             EventResult::Continue
         });
 
-        // Load rooms
-        let mut scene_manager = SceneManager::new();
-        scene_manager
-            .load_room_from_file(std::path::Path::new("test_rooms/tavern.ron"))
-            .expect("Failed to load tavern.ron");
-        scene_manager
-            .load_room_from_file(std::path::Path::new("test_rooms/street.ron"))
-            .expect("Failed to load street.ron");
-        scene_manager.set_current_room("tavern");
-
-        log::info!(
-            "Loaded {} rooms, starting in '{}'",
-            scene_manager.room_count(),
-            scene_manager.current_room_id().unwrap_or("none"),
-        );
+        // Scene, dialog, and item managers -- assets loaded later in resumed()
+        let scene_manager = SceneManager::new();
 
         // Audio engine
         let audio_engine = match AudioEngine::new() {
@@ -296,26 +291,8 @@ impl App {
             }
         };
 
-        // Dialog engine -- load dialog files
-        let mut dialog_engine = DialogEngine::new();
-        if let Err(e) =
-            dialog_engine.load_file(std::path::Path::new("test_data/dialogs/innkeeper.toml"))
-        {
-            log::warn!("Failed to load innkeeper dialog: {e}");
-        }
-
-        // Item registry -- load item files
-        let mut item_registry = ItemRegistry::new();
-        if let Err(e) =
-            item_registry.load_file(std::path::Path::new("test_data/items/rusty_key.toml"))
-        {
-            log::warn!("Failed to load rusty_key item: {e}");
-        }
-        if let Err(e) =
-            item_registry.load_file(std::path::Path::new("test_data/items/oil_can.toml"))
-        {
-            log::warn!("Failed to load oil_can item: {e}");
-        }
+        let dialog_engine = DialogEngine::new();
+        let item_registry = ItemRegistry::new();
 
         // Sprite sheet and animations
         let sprite_sheet = SpriteSheet::from_grid(256, 64, 64, 64);
@@ -390,10 +367,104 @@ impl App {
             options_tab: 0,
             menu_overlay_tex: 0,
             menu_panel_tex: 0,
-            project_ctx: None,
-            resolved_settings: None,
-            compress_saves: false,
+            project_ctx,
+            catalog,
+            resolved_settings,
+            compress_saves,
+            watcher: None,
             last_time: Instant::now(),
+        }
+    }
+
+    fn perform_save(&self, slot: usize) {
+        use virelai_project::save::{SaveData, SaveManager, SaveMeta};
+
+        let saves_dir = self
+            .project_ctx
+            .as_ref()
+            .map(|ctx| ctx.saves_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("saves"));
+
+        let flags = self.flags.all_flags().clone();
+
+        let data = SaveData {
+            meta: SaveMeta {
+                slot,
+                timestamp: chrono_timestamp(),
+                game_version: self
+                    .project_ctx
+                    .as_ref()
+                    .map(|c| c.project_version().to_string())
+                    .unwrap_or_else(|| "0.0.0".to_string()),
+                engine_version: env!("CARGO_PKG_VERSION").to_string(),
+            },
+            current_room_id: self
+                .scene_manager
+                .current_room_id()
+                .unwrap_or("")
+                .to_string(),
+            player_position: (self.player_pos.x, self.player_pos.y),
+            flags,
+            inventory: self.inventory.items().to_vec(),
+        };
+
+        match SaveManager::save(slot, &data, &saves_dir, self.compress_saves) {
+            Ok(()) => log::info!("Saved to slot {slot}"),
+            Err(e) => log::warn!("Save failed: {e}"),
+        }
+    }
+
+    fn perform_load(&mut self, slot: usize) {
+        use virelai_project::save::SaveManager;
+
+        let saves_dir = self
+            .project_ctx
+            .as_ref()
+            .map(|ctx| ctx.saves_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("saves"));
+
+        match SaveManager::load(slot, &saves_dir) {
+            Ok(data) => {
+                // Restore room
+                if self.scene_manager.has_room(&data.current_room_id) {
+                    self.scene_manager.set_current_room(&data.current_room_id);
+                } else {
+                    log::warn!(
+                        "Save references room '{}' which is not loaded",
+                        data.current_room_id
+                    );
+                    return;
+                }
+
+                // Restore player position
+                self.player_pos = Vector2::new(data.player_position.0, data.player_position.1);
+
+                // Restore flags
+                self.flags = FlagStore::new();
+                for (key, value) in &data.flags {
+                    self.flags.set(key, *value);
+                }
+
+                // Restore inventory
+                self.inventory = Inventory::new();
+                for item_id in &data.inventory {
+                    self.inventory.add(item_id);
+                }
+
+                // Rebuild room state
+                self.setup_room();
+
+                // Clear interaction state
+                self.mode = InteractionMode::Explore;
+                self.active_text_box = None;
+                self.dialog_state = None;
+                self.verb_state.coin_visible = false;
+                self.pending_action = None;
+                self.path_follower = None;
+
+                log::info!("Loaded save slot {slot}");
+            }
+            Err(e) => log::warn!("Load failed: {e}"),
         }
     }
 
@@ -1118,6 +1189,7 @@ fn draw_inventory_panel(
 }
 
 /// Draw the options menu overlay.
+#[allow(clippy::too_many_arguments)]
 fn draw_options_menu(
     renderer: &mut Renderer,
     font: &BitmapFont,
@@ -1275,6 +1347,7 @@ fn draw_custom_tab(
 }
 
 /// Draw a horizontal slider bar with numeric value.
+#[allow(clippy::too_many_arguments)]
 fn draw_slider(
     renderer: &mut Renderer,
     font: &BitmapFont,
@@ -1386,8 +1459,137 @@ impl ApplicationHandler for App {
         }
 
         // Create bitmap font
+        // TODO: Support custom font atlas via BitmapFont::from_atlas() when available.
+        // For now, always use the built-in pixel font.
         if let Some(renderer) = &mut self.renderer {
             self.bitmap_font = Some(BitmapFont::new(renderer));
+        }
+
+        // Load assets from project catalog (or fallback to test paths)
+        if let Some(ref catalog) = self.catalog {
+            // Load rooms from catalog
+            for entry in catalog.list(AssetType::Room) {
+                match self.scene_manager.load_room_from_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded room: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load room {}: {e}", entry.relative_path),
+                }
+            }
+
+            // Load dialogs from catalog
+            for entry in catalog.list(AssetType::Dialog) {
+                match self.dialog_engine.load_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded dialog: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load dialog {}: {e}", entry.relative_path),
+                }
+            }
+
+            // Load items from catalog
+            for entry in catalog.list(AssetType::Item) {
+                match self.item_registry.load_file(&entry.path) {
+                    Ok(id) => log::info!("Loaded item: {id} from {}", entry.relative_path),
+                    Err(e) => log::warn!("Failed to load item {}: {e}", entry.relative_path),
+                }
+            }
+        } else {
+            // Fallback: load from hardcoded test paths
+            self.scene_manager
+                .load_room_from_file(std::path::Path::new("test_rooms/tavern.ron"))
+                .ok();
+            self.scene_manager
+                .load_room_from_file(std::path::Path::new("test_rooms/street.ron"))
+                .ok();
+            self.dialog_engine
+                .load_file(std::path::Path::new("test_data/dialogs/innkeeper.toml"))
+                .ok();
+            self.item_registry
+                .load_file(std::path::Path::new("test_data/items/rusty_key.toml"))
+                .ok();
+            self.item_registry
+                .load_file(std::path::Path::new("test_data/items/oil_can.toml"))
+                .ok();
+        }
+
+        // Set the starting room
+        if let Some(ref ctx) = self.project_ctx {
+            let start = ctx.start_room();
+            if !start.is_empty() {
+                self.scene_manager.set_current_room(start);
+            } else if self.scene_manager.room_count() > 0 {
+                // No start room specified -- pick first loaded room
+                self.scene_manager.set_current_room("tavern");
+            }
+        } else {
+            self.scene_manager.set_current_room("tavern");
+        }
+
+        log::info!(
+            "Loaded {} rooms, starting in '{}'",
+            self.scene_manager.room_count(),
+            self.scene_manager.current_room_id().unwrap_or("none"),
+        );
+
+        // Create menu overlay and panel textures from menu_theme colors
+        if let Some(ref ctx) = self.project_ctx {
+            let theme = ctx.menu_theme();
+            let bg = theme.bg_color;
+            let panel = theme.panel_color;
+            let bg_data = make_solid_texture(
+                1, 1,
+                (bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8,
+                (bg[2] * 255.0) as u8, (bg[3] * 255.0) as u8,
+            );
+            let panel_data = make_solid_texture(
+                1, 1,
+                (panel[0] * 255.0) as u8, (panel[1] * 255.0) as u8,
+                (panel[2] * 255.0) as u8, (panel[3] * 255.0) as u8,
+            );
+            if let Some(renderer) = &mut self.renderer {
+                self.menu_overlay_tex = renderer
+                    .create_texture_rgba(&bg_data, 1, 1)
+                    .expect("Failed to create menu overlay texture");
+                self.menu_panel_tex = renderer
+                    .create_texture_rgba(&panel_data, 1, 1)
+                    .expect("Failed to create menu panel texture");
+            }
+        } else {
+            // Fallback: use default theme colors
+            let theme = MenuTheme::default();
+            let bg = theme.bg_color;
+            let panel = theme.panel_color;
+            let bg_data = make_solid_texture(
+                1, 1,
+                (bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8,
+                (bg[2] * 255.0) as u8, (bg[3] * 255.0) as u8,
+            );
+            let panel_data = make_solid_texture(
+                1, 1,
+                (panel[0] * 255.0) as u8, (panel[1] * 255.0) as u8,
+                (panel[2] * 255.0) as u8, (panel[3] * 255.0) as u8,
+            );
+            if let Some(renderer) = &mut self.renderer {
+                self.menu_overlay_tex = renderer
+                    .create_texture_rgba(&bg_data, 1, 1)
+                    .expect("Failed to create menu overlay texture");
+                self.menu_panel_tex = renderer
+                    .create_texture_rgba(&panel_data, 1, 1)
+                    .expect("Failed to create menu panel texture");
+            }
+        }
+
+        // Start file watcher for hot reload
+        if let Some(ref ctx) = self.project_ctx {
+            let rooms = ctx.rooms_dir();
+            let dialogs = ctx.dialogs_dir();
+            let items = ctx.items_dir();
+            match FileWatcher::new(&[&rooms, &dialogs, &items]) {
+                Ok(w) => {
+                    log::info!("File watcher started for hot reload");
+                    self.watcher = Some(w);
+                }
+                Err(e) => {
+                    log::warn!("File watcher failed to start, hot reload disabled: {e}");
+                }
+            }
         }
 
         // Set up the initial room
@@ -1449,6 +1651,62 @@ impl ApplicationHandler for App {
                 let dt = now.duration_since(self.last_time).as_secs_f32().min(0.1);
                 self.last_time = now;
 
+                // -- Hot reload polling --
+                if let Some(ref mut watcher) = self.watcher {
+                    let changes = watcher.poll();
+                    for change in changes {
+                        if change.change_type == virelai_asset::watcher::ChangeType::Removed {
+                            continue;
+                        }
+                        let path = &change.path;
+                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+                        if let Some(ref ctx) = self.project_ctx {
+                            let is_room = path.starts_with(ctx.rooms_dir()) && ext == "ron";
+                            let is_dialog = path.starts_with(ctx.dialogs_dir()) && ext == "toml";
+                            let is_item = path.starts_with(ctx.items_dir()) && ext == "toml";
+
+                            if is_room {
+                                match self.scene_manager.load_room_from_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded room: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Room,
+                                        });
+                                        if self.scene_manager.current_room_id() == Some(&id) {
+                                            self.setup_room();
+                                        }
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            } else if is_dialog {
+                                match self.dialog_engine.load_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded dialog: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Dialog,
+                                        });
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            } else if is_item {
+                                match self.item_registry.load_file(path) {
+                                    Ok(id) => {
+                                        log::info!("Hot reloaded item: {id}");
+                                        self.event_bus.emit(EngineEvent::AssetReloaded {
+                                            path: path.to_string_lossy().to_string(),
+                                            asset_type: virelai_core::events::ReloadedAssetType::Item,
+                                        });
+                                    }
+                                    Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // -- Escape handling --
                 if self.input.is_key_pressed(KeyCode::Escape) {
                     match self.mode {
@@ -1478,6 +1736,16 @@ impl ApplicationHandler for App {
                             self.inv_selected_slot = None;
                         }
                     }
+                }
+
+                // -- F5 Quick Save --
+                if self.input.is_key_pressed(KeyCode::F5) && self.mode == InteractionMode::Explore {
+                    self.perform_save(0);
+                }
+
+                // -- F9 Quick Load --
+                if self.input.is_key_pressed(KeyCode::F9) && self.mode == InteractionMode::Explore {
+                    self.perform_load(0);
                 }
 
                 // -- Tab toggles inventory --
@@ -1615,6 +1883,7 @@ impl ApplicationHandler for App {
                         }
                     }
 
+                    #[allow(clippy::manual_range_contains)]
                     InteractionMode::OptionsMenu => {
                         // Options menu click handling
                         if self.input.is_mouse_pressed(MouseButton::Left) {
@@ -1851,6 +2120,8 @@ impl ApplicationHandler for App {
 
                     if let Some((target_room, exit_id)) = exit_hit {
                         self.transition_to_room(&target_room, &exit_id);
+                        // Auto-save on room transition (slot 99)
+                        self.perform_save(99);
                     }
                 }
 
@@ -2044,6 +2315,17 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Simple timestamp (no chrono dependency).
+fn chrono_timestamp() -> String {
+    format!(
+        "{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    )
+}
+
 fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
     use winit::keyboard::KeyCode as WK;
     Some(match key {
@@ -2089,11 +2371,60 @@ fn main() {
     }
 }
 
-fn run_game(_project_flag: Option<String>, _release: bool) {
+fn run_game(project_flag: Option<String>, release: bool) {
     log::info!("Virelai Engine v{}", env!("CARGO_PKG_VERSION"));
+
+    // Discover project.toml
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let (project_ctx, catalog, resolved_settings, compress_saves) = if let Some(ref toml_path) =
+        project_toml
+    {
+        match ProjectContext::load(toml_path) {
+            Ok(ctx) => {
+                log::info!("Loaded project: {} v{}", ctx.project_name(), ctx.project_version());
+
+                // Scan asset catalog
+                let catalog = AssetCatalog::scan(
+                    ctx.root(),
+                    &ctx.rooms_dir(),
+                    &ctx.dialogs_dir(),
+                    &ctx.items_dir(),
+                    &ctx.art_dir(),
+                    &ctx.audio_dir(),
+                );
+                log::info!("Asset catalog: {} entries", catalog.count());
+
+                // Load player settings
+                let player_settings = PlayerSettings::load_from_file(&ctx.saves_dir().join("settings.toml"));
+
+                // Merge settings
+                let resolved = ResolvedSettings::merge(
+                    ctx.display_config(),
+                    ctx.audio_config(),
+                    &player_settings,
+                    ctx.custom_settings(),
+                );
+
+                let compress = ctx.build_config().compress_saves || release;
+
+                (Some(ctx), Some(catalog), Some(resolved), compress)
+            }
+            Err(e) => {
+                log::warn!("Failed to load project.toml: {e}");
+                (None, None, None, false)
+            }
+        }
+    } else {
+        log::warn!("No project.toml found, using fallback test data paths");
+        (None, None, None, false)
+    };
+
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new();
+    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves);
     event_loop.run_app(&mut app).expect("Event loop error");
     log::info!("Virelai Engine shut down cleanly");
 }
