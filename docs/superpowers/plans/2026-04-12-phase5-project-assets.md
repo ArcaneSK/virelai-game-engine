@@ -280,6 +280,20 @@ pub enum EngineEvent {
 }
 ```
 
+- [ ] **Step 1b: Add `all_flags()` accessor to FlagStore**
+
+Add to `crates/virelai_core/src/flags.rs`, in the `impl FlagStore` block:
+
+```rust
+    /// Returns a reference to all stored flags. Used by save system to
+    /// serialize the complete flag state without needing to know flag keys in advance.
+    pub fn all_flags(&self) -> &HashMap<String, bool> {
+        &self.flags
+    }
+```
+
+This avoids the need to hardcode known flag keys when saving.
+
 - [ ] **Step 2: Verify existing event handlers still compile**
 
 The existing event handler in `src/main.rs` uses a wildcard `_ => {}` match, so it already handles unknown variants. No changes needed to main.rs for this task.
@@ -292,8 +306,8 @@ Expected: compiles. The new event variant is added but not yet emitted anywhere.
 - [ ] **Step 4: Commit**
 
 ```bash
-git add crates/virelai_core/src/events.rs
-git commit -m "feat(core): add ReloadedAssetType enum and AssetReloaded event for hot reload"
+git add crates/virelai_core/src/events.rs crates/virelai_core/src/flags.rs
+git commit -m "feat(core): add ReloadedAssetType enum, AssetReloaded event, and FlagStore::all_flags()"
 ```
 
 ---
@@ -965,10 +979,10 @@ fn player_settings_override_project() {
     let project_display = DisplayConfig { width: 1280, height: 720, fullscreen: false };
     let project_audio = AudioConfig { music_volume: 80, sfx_volume: 90 };
     let mut player = PlayerSettings::default();
-    player.display_width = Some(1920);
-    player.display_height = Some(1080);
-    player.fullscreen = Some(true);
-    player.music_volume = Some(60);
+    player.display.width = Some(1920);
+    player.display.height = Some(1080);
+    player.display.fullscreen = Some(true);
+    player.audio.music_volume = Some(60);
     let resolved = ResolvedSettings::merge(&project_display, &project_audio, &player, &[]);
     assert_eq!(resolved.display_width(), 1920);
     assert_eq!(resolved.display_height(), 1080);
@@ -1008,16 +1022,16 @@ fn custom_settings_merge() {
 #[test]
 fn player_settings_round_trip_toml() {
     let mut settings = PlayerSettings::default();
-    settings.display_width = Some(1920);
-    settings.music_volume = Some(50);
+    settings.display.width = Some(1920);
+    settings.audio.music_volume = Some(50);
     settings.custom.insert("difficulty".into(), SettingValue::Text("Hard".into()));
     settings.custom.insert("text_speed".into(), SettingValue::Int(7));
     settings.custom.insert("subtitles".into(), SettingValue::Bool(true));
 
     let toml_str = settings.to_toml().expect("Failed to serialize");
     let loaded = PlayerSettings::from_toml(&toml_str).expect("Failed to deserialize");
-    assert_eq!(loaded.display_width, Some(1920));
-    assert_eq!(loaded.music_volume, Some(50));
+    assert_eq!(loaded.display.width, Some(1920));
+    assert_eq!(loaded.audio.music_volume, Some(50));
     assert_eq!(loaded.custom.get("difficulty"), Some(&SettingValue::Text("Hard".into())));
     assert_eq!(loaded.custom.get("text_speed"), Some(&SettingValue::Int(7)));
     assert_eq!(loaded.custom.get("subtitles"), Some(&SettingValue::Bool(true)));
@@ -1047,21 +1061,36 @@ pub enum SettingValue {
 }
 
 /// Player settings -- deserialized from settings.toml.
+/// Uses nested `[display]`, `[audio]`, `[custom]` sections to match the spec.
 /// All fields are optional. None means "use project/engine default".
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlayerSettings {
+    #[serde(default)]
+    pub display: PlayerDisplaySettings,
+    #[serde(default)]
+    pub audio: PlayerAudioSettings,
+    #[serde(default)]
+    pub custom: HashMap<String, SettingValue>,
+}
+
+/// Player display settings (nested under `[display]` in settings.toml).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayerDisplaySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_width: Option<u32>,
+    pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_height: Option<u32>,
+    pub height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fullscreen: Option<bool>,
+}
+
+/// Player audio settings (nested under `[audio]` in settings.toml).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayerAudioSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub music_volume: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx_volume: Option<u32>,
-    #[serde(default)]
-    pub custom: HashMap<String, SettingValue>,
 }
 
 impl PlayerSettings {
@@ -1130,11 +1159,11 @@ impl ResolvedSettings {
         }
 
         Self {
-            display_width: player.display_width.unwrap_or(project_display.width),
-            display_height: player.display_height.unwrap_or(project_display.height),
-            fullscreen: player.fullscreen.unwrap_or(project_display.fullscreen),
-            music_volume: player.music_volume.unwrap_or(project_audio.music_volume),
-            sfx_volume: player.sfx_volume.unwrap_or(project_audio.sfx_volume),
+            display_width: player.display.width.unwrap_or(project_display.width),
+            display_height: player.display.height.unwrap_or(project_display.height),
+            fullscreen: player.display.fullscreen.unwrap_or(project_display.fullscreen),
+            music_volume: player.audio.music_volume.unwrap_or(project_audio.music_volume),
+            sfx_volume: player.audio.sfx_volume.unwrap_or(project_audio.sfx_volume),
             custom,
         }
     }
@@ -1168,11 +1197,15 @@ impl ResolvedSettings {
     /// Export current state back to a PlayerSettings for saving.
     pub fn to_player_settings(&self) -> PlayerSettings {
         PlayerSettings {
-            display_width: Some(self.display_width),
-            display_height: Some(self.display_height),
-            fullscreen: Some(self.fullscreen),
-            music_volume: Some(self.music_volume),
-            sfx_volume: Some(self.sfx_volume),
+            display: PlayerDisplaySettings {
+                width: Some(self.display_width),
+                height: Some(self.display_height),
+                fullscreen: Some(self.fullscreen),
+            },
+            audio: PlayerAudioSettings {
+                music_volume: Some(self.music_volume),
+                sfx_volume: Some(self.sfx_volume),
+            },
             custom: self.custom.clone(),
         }
     }
@@ -1770,6 +1803,8 @@ fn detect_missing_room_refs() {
         &[],
         &[],
         &[],
+        &HashSet::new(),
+        &[],
     );
     assert!(errors.iter().any(|e| e.severity == Severity::Error && e.message.contains("castle")));
 }
@@ -1789,6 +1824,8 @@ fn detect_missing_dialog_refs() {
         &dialog_refs,
         &[],
         &[],
+        &HashSet::new(),
+        &[],
     );
     assert!(errors.iter().any(|e| e.severity == Severity::Error && e.message.contains("merchant")));
 }
@@ -1807,6 +1844,8 @@ fn detect_missing_item_refs() {
         &[],
         &[],
         &pickup_refs,
+        &[],
+        &HashSet::new(),
         &[],
     );
     assert!(errors.iter().any(|e| e.severity == Severity::Error && e.message.contains("gold_coin")));
@@ -1828,9 +1867,53 @@ fn clean_project_has_no_errors() {
         &dialog_refs,
         &pickup_refs,
         &[],
+        &HashSet::new(),
+        &[],
     );
     let real_errors: Vec<_> = errors.iter().filter(|e| e.severity == Severity::Error).collect();
     assert!(real_errors.is_empty(), "Expected no errors, got: {:?}", real_errors);
+}
+
+#[test]
+fn detect_missing_use_on_hotspot() {
+    let known_items: HashSet<String> = ["oil_can"].iter().map(|s| s.to_string()).collect();
+    let known_hotspots: HashSet<String> = ["door_hinge"].iter().map(|s| s.to_string()).collect();
+    let use_on_refs = vec![
+        ("oil_can".into(), "door_hinge".into()),    // valid
+        ("oil_can".into(), "broken_lock".into()),   // missing!
+    ];
+    let errors = validate(
+        &HashSet::new(),
+        &HashSet::new(),
+        &known_items,
+        &[],
+        &[],
+        &[],
+        &use_on_refs,
+        &known_hotspots,
+        &[],
+    );
+    assert!(errors.iter().any(|e| e.severity == Severity::Error && e.message.contains("broken_lock")));
+}
+
+#[test]
+fn detect_missing_asset_file() {
+    let missing_path = std::path::PathBuf::from("/nonexistent/path/texture.png");
+    let asset_files = vec![
+        ("art/texture.png".to_string(), missing_path),
+    ];
+    let errors = validate(
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        &[],
+        &[],
+        &[],
+        &[],
+        &HashSet::new(),
+        &asset_files,
+    );
+    assert!(errors.iter().any(|e| e.severity == Severity::Error && e.message.contains("art/texture.png")));
 }
 ```
 
@@ -1873,6 +1956,8 @@ pub struct ValidationError {
 /// - `dialog_refs` — (source_room, character_id) pairs from room dialog_ref hotspots
 /// - `pickup_refs` — (source_room, item_id) pairs from room pickup_item hotspots
 /// - `use_on_refs` — (item_id, hotspot_id) pairs from item use_on definitions
+/// - `known_hotspots` — set of all hotspot IDs across all rooms (for use_on validation)
+/// - `asset_files` — list of (relative_path, absolute_path) for all cataloged assets to verify on disk
 pub fn validate(
     known_rooms: &HashSet<String>,
     known_dialogs: &HashSet<String>,
@@ -1881,6 +1966,8 @@ pub fn validate(
     dialog_refs: &[(String, String)],
     pickup_refs: &[(String, String)],
     use_on_refs: &[(String, String)],
+    known_hotspots: &HashSet<String>,
+    asset_files: &[(String, std::path::PathBuf)],
 ) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
@@ -1917,9 +2004,30 @@ pub fn validate(
         }
     }
 
-    // Check use_on hotspot references (warn -- can't verify hotspot existence without full rooms)
-    // These are item -> hotspot references. We just warn that the mapping exists for now.
-    let _ = use_on_refs; // will be used for deeper validation in later phases
+    // Check use_on hotspot references: verify hotspot_id exists in some room's hotspot list
+    for (item_id, hotspot_id) in use_on_refs {
+        if !known_hotspots.contains(hotspot_id) {
+            errors.push(ValidationError {
+                severity: Severity::Error,
+                message: format!(
+                    "Item '{}' has use_on target hotspot '{}' which does not exist in any room",
+                    item_id, hotspot_id
+                ),
+                source_file: item_id.clone(),
+            });
+        }
+    }
+
+    // Check file existence for all cataloged asset entries
+    for (relative_path, absolute_path) in asset_files {
+        if !absolute_path.is_file() {
+            errors.push(ValidationError {
+                severity: Severity::Error,
+                message: format!("Referenced asset file does not exist on disk: {}", relative_path),
+                source_file: relative_path.clone(),
+            });
+        }
+    }
 
     errors
 }
@@ -1928,7 +2036,7 @@ pub fn validate(
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `cargo test -p virelai_asset`
-Expected: all 4 validation tests PASS
+Expected: all 6 validation tests PASS
 
 - [ ] **Step 5: Commit**
 
@@ -2116,13 +2224,11 @@ fn main() {
         Some(Commands::Check { project }) => {
             run_check(project);
         }
-        Some(Commands::Run { project, release }) | None => {
-            // Default to Run if no subcommand given
-            let (project_flag, release_flag) = match cli.command {
-                Some(Commands::Run { project, release }) => (project, release),
-                _ => (None, false),
-            };
-            run_game(project_flag, release_flag);
+        Some(Commands::Run { project, release }) => {
+            run_game(project, release);
+        }
+        None => {
+            run_game(None, false);
         }
     }
 }
@@ -2375,12 +2481,16 @@ Add these fields to the `App` struct:
 ```rust
     // Options menu
     options_tab: usize,        // 0 = Display, 1 = Audio, 2 = Custom
+    menu_overlay_tex: usize,   // 1x1 texture created from menu_theme.bg_color
+    menu_panel_tex: usize,     // 1x1 texture created from menu_theme.panel_color
 ```
 
 Initialize in `App::new()`:
 
 ```rust
     options_tab: 0,
+    menu_overlay_tex: 0,  // placeholder, created in resumed() after renderer is available
+    menu_panel_tex: 0,    // placeholder, created in resumed() after renderer is available
 ```
 
 - [ ] **Step 3: Add menu constants**
@@ -2414,18 +2524,28 @@ Add these free functions (following the Phase 4 pattern for draw_verb_bar, draw_
 
 ```rust
 /// Draw the options menu overlay.
+///
+/// NOTE on menu theme colors: Since DrawCommand does not support color tinting,
+/// we use separate 1x1 colored textures for the overlay and panel backgrounds.
+/// These are created at startup in `resumed()` from the menu_theme's bg_color and
+/// panel_color values using `renderer.create_solid_texture(color)`. The resulting
+/// texture indices (`menu_overlay_tex` and `menu_panel_tex`) are passed here instead
+/// of the generic `ui_tex`. The slider bar backgrounds and fills also use `ui_tex`
+/// (the existing white 1x1 texture), which is acceptable since they are small elements.
 fn draw_options_menu(
     renderer: &mut Renderer,
     font: &BitmapFont,
     ui_tex: usize,
+    menu_overlay_tex: usize,
+    menu_panel_tex: usize,
     active_tab: usize,
     resolved: &virelai_project::settings::ResolvedSettings,
     custom_defs: &[virelai_project::config::CustomSettingDef],
     menu_theme: &virelai_project::config::MenuTheme,
 ) {
-    // Dark overlay background
+    // Dark overlay background (uses menu_theme.bg_color via pre-created texture)
     renderer.draw(DrawCommand {
-        texture_index: ui_tex,
+        texture_index: menu_overlay_tex,
         src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         position: Vector2::new(0.0, 0.0),
         size: Vector2::new(1280.0, 720.0),
@@ -2433,9 +2553,9 @@ fn draw_options_menu(
         scroll_factor: 0.0,
     });
 
-    // Panel background
+    // Panel background (uses menu_theme.panel_color via pre-created texture)
     renderer.draw(DrawCommand {
-        texture_index: ui_tex,
+        texture_index: menu_panel_tex,
         src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         position: Vector2::new(MENU_PANEL_X, MENU_PANEL_Y),
         size: Vector2::new(MENU_PANEL_W, MENU_PANEL_H),
@@ -2443,26 +2563,28 @@ fn draw_options_menu(
         scroll_factor: 0.0,
     });
 
+    let font_scale = menu_theme.font_scale;
+
     // Tab labels
     let tabs = ["Display", "Audio", "Custom"];
     let tab_width = 120.0;
     for (i, label) in tabs.iter().enumerate() {
         let tx = MENU_PANEL_X + 20.0 + i as f32 * tab_width;
         let color = if i == active_tab { Color::new(1.0, 0.85, 0.2, 1.0) } else { Color::WHITE };
-        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, FONT_SCALE, 973.0);
+        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, font_scale, 973.0);
     }
 
     // Content based on active tab
     match active_tab {
-        0 => draw_display_tab(renderer, font, ui_tex, resolved),
-        1 => draw_audio_tab(renderer, font, ui_tex, resolved),
-        2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs),
+        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale),
+        1 => draw_audio_tab(renderer, font, ui_tex, resolved, font_scale),
+        2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs, font_scale),
         _ => {}
     }
 
     // Quit button at bottom
     let quit_y = MENU_PANEL_Y + MENU_PANEL_H - 50.0;
-    font.draw_text(renderer, "[ Quit Game ]", Vector2::new(MENU_LABEL_X, quit_y), Color::new(1.0, 0.4, 0.4, 1.0), FONT_SCALE, 973.0);
+    font.draw_text(renderer, "[ Quit Game ]", Vector2::new(MENU_LABEL_X, quit_y), Color::new(1.0, 0.4, 0.4, 1.0), font_scale, 973.0);
 }
 
 fn draw_display_tab(
@@ -2470,19 +2592,20 @@ fn draw_display_tab(
     font: &BitmapFont,
     _ui_tex: usize,
     resolved: &virelai_project::settings::ResolvedSettings,
+    font_scale: f32,
 ) {
     let mut y = MENU_CONTENT_Y;
 
     // Resolution
-    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, FONT_SCALE, 973.0);
+    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
     let res_text = format!("< {}x{} >", resolved.display_width(), resolved.display_height());
-    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, FONT_SCALE, 973.0);
+    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
     y += MENU_ROW_HEIGHT;
 
     // Fullscreen
-    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, FONT_SCALE, 973.0);
+    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
     let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
-    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, FONT_SCALE, 973.0);
+    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
 }
 
 fn draw_audio_tab(
@@ -2490,17 +2613,18 @@ fn draw_audio_tab(
     font: &BitmapFont,
     ui_tex: usize,
     resolved: &virelai_project::settings::ResolvedSettings,
+    font_scale: f32,
 ) {
     let mut y = MENU_CONTENT_Y;
 
     // Music Volume
-    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, FONT_SCALE, 973.0);
-    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.music_volume(), 100);
+    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.music_volume(), 100, font_scale);
     y += MENU_ROW_HEIGHT;
 
     // SFX Volume
-    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, FONT_SCALE, 973.0);
-    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100);
+    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
 }
 
 fn draw_custom_tab(
@@ -2509,12 +2633,13 @@ fn draw_custom_tab(
     ui_tex: usize,
     resolved: &virelai_project::settings::ResolvedSettings,
     custom_defs: &[virelai_project::config::CustomSettingDef],
+    font_scale: f32,
 ) {
     use virelai_project::settings::SettingValue;
     let mut y = MENU_CONTENT_Y;
 
     for def in custom_defs {
-        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, FONT_SCALE, 973.0);
+        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
 
         match def.setting_type.as_str() {
             "toggle" => {
@@ -2523,7 +2648,7 @@ fn draw_custom_tab(
                     _ => false,
                 };
                 let text = if val { "ON" } else { "OFF" };
-                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, FONT_SCALE, 973.0);
+                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
             }
             "slider" => {
                 let val = match resolved.get_custom(&def.id) {
@@ -2531,7 +2656,7 @@ fn draw_custom_tab(
                     _ => 0,
                 };
                 let max = def.max.unwrap_or(10) as u32;
-                draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, val, max);
+                draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, val, max, font_scale);
             }
             "choice" => {
                 let val = match resolved.get_custom(&def.id) {
@@ -2539,7 +2664,7 @@ fn draw_custom_tab(
                     _ => String::new(),
                 };
                 let text = format!("< {} >", val);
-                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, FONT_SCALE, 973.0);
+                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
             }
             _ => {}
         }
@@ -2548,7 +2673,7 @@ fn draw_custom_tab(
     }
 
     if custom_defs.is_empty() {
-        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), FONT_SCALE, 973.0);
+        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), font_scale, 973.0);
     }
 }
 
@@ -2561,6 +2686,7 @@ fn draw_slider(
     y: f32,
     value: u32,
     max: u32,
+    font_scale: f32,
 ) {
     let bar_width = 150.0;
     let bar_height = 12.0;
@@ -2591,7 +2717,7 @@ fn draw_slider(
 
     // Numeric label
     let label = format!("{}", value);
-    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, FONT_SCALE, 973.0);
+    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, font_scale, 973.0);
 }
 ```
 
@@ -2658,6 +2784,8 @@ if self.mode == InteractionMode::OptionsMenu {
                 renderer,
                 font,
                 self.ui_tex,
+                self.menu_overlay_tex,
+                self.menu_panel_tex,
                 self.options_tab,
                 resolved,
                 ctx.custom_settings(),
@@ -2821,7 +2949,45 @@ This task wires the project context into the game loop: loading assets from cata
 
 - [ ] **Step 1: Load assets from catalog in resumed()**
 
-In the `resumed()` method, after creating the bitmap font, add project-aware asset loading. This replaces the existing hardcoded path loading while keeping the fallback:
+In the `resumed()` method, after creating the renderer, check if a custom font is configured in the menu theme. If `menu_theme.font` is set, load the custom font atlas PNG and construct a BitmapFont using the custom texture and glyph dimensions. Otherwise, use the built-in font (the default `BitmapFont::new()` behavior).
+
+```rust
+// In resumed(), after creating the renderer and before asset loading:
+
+// Load custom bitmap font if configured in menu_theme
+if let (Some(ref mut renderer), Some(ref ctx)) = (&mut self.renderer, &self.project_ctx) {
+    let theme = ctx.menu_theme();
+    if let Some(ref font_path) = theme.font {
+        let full_path = ctx.root().join(font_path);
+        let glyph_w = theme.font_glyph_width.unwrap_or(8);
+        let glyph_h = theme.font_glyph_height.unwrap_or(8);
+        match renderer.load_texture_file(&full_path) {
+            Ok(tex_index) => {
+                // Construct BitmapFont with the custom atlas texture and glyph dimensions.
+                // NOTE: BitmapFont needs a constructor like `BitmapFont::from_atlas(tex_index, glyph_w, glyph_h)`
+                // or equivalently, the implementer should add this to the BitmapFont API.
+                // The constructor stores the texture index and glyph cell dimensions,
+                // and generates a glyph map assuming the atlas is a standard ASCII grid
+                // (same layout as the built-in font, just with custom graphics).
+                self.bitmap_font = Some(BitmapFont::from_atlas(renderer, tex_index, glyph_w, glyph_h));
+                log::info!("Loaded custom menu font from {}", font_path);
+            }
+            Err(e) => {
+                log::warn!("Failed to load custom font '{}': {e}, using built-in font", font_path);
+                // Fall through to use the default built-in font (already created)
+            }
+        }
+    }
+}
+```
+
+NOTE for implementers: `BitmapFont::from_atlas(renderer, tex_index, glyph_w, glyph_h)` is a new
+constructor that creates a BitmapFont using an already-loaded texture atlas instead of generating
+the built-in pixel font. It should use the same ASCII grid layout assumption as `BitmapFont::new()`
+but with the custom texture index and glyph cell dimensions. If the renderer does not yet have
+`load_texture_file()`, use the existing texture loading path (e.g., `renderer.load_texture(path)`).
+
+After creating the bitmap font, add project-aware asset loading. This replaces the existing hardcoded path loading while keeping the fallback:
 
 ```rust
 // In resumed(), after bitmap font creation and before self.setup_room():
@@ -2858,6 +3024,27 @@ if let Some(ref catalog) = self.catalog {
     // (keep the existing test_rooms/ and test_data/ loading code here)
 }
 ```
+
+- [ ] **Step 1b: Create menu theme colored textures in resumed()**
+
+Add after asset loading in `resumed()`, after the renderer is available:
+
+```rust
+// Create menu overlay and panel textures from menu_theme colors.
+// Since DrawCommand doesn't support color tinting, we create 1x1 colored
+// textures that get stretched to fill the overlay/panel rectangles.
+if let (Some(ref mut renderer), Some(ref ctx)) = (&mut self.renderer, &self.project_ctx) {
+    let theme = ctx.menu_theme();
+    self.menu_overlay_tex = renderer.create_solid_texture(theme.bg_color);
+    self.menu_panel_tex = renderer.create_solid_texture(theme.panel_color);
+}
+```
+
+Note: `Renderer::create_solid_texture([f32; 4]) -> usize` creates a 1x1 RGBA texture
+from the given color and returns its texture index. If this method does not yet exist on
+the Renderer, it should be added as a thin wrapper: create a 1x1 wgpu texture with the
+RGBA8 bytes derived from the `[f32; 4]` color, and return the index (same pattern as the
+existing white 1x1 `ui_tex` texture, but with a custom color).
 
 - [ ] **Step 2: Start file watcher in resumed()**
 
@@ -2966,17 +3153,8 @@ fn perform_save(&self, slot: usize) {
         .map(|ctx| ctx.saves_dir())
         .unwrap_or_else(|| std::path::PathBuf::from("saves"));
 
-    let mut flags = HashMap::new();
-    // Extract flags -- FlagStore doesn't expose iteration, so we need to track
-    // which flags have been set. For Phase 5, we save known flags.
-    // A future enhancement would add an `iter()` method to FlagStore.
-    // For now, we check common flags that the test data uses.
-    let known_flag_keys = ["has_key", "door_oiled", "talked_to_innkeeper"];
-    for key in &known_flag_keys {
-        if self.flags.get(key) {
-            flags.insert(key.to_string(), true);
-        }
-    }
+    // Clone all flags from FlagStore using the all_flags() accessor (added in Task 2).
+    let flags = self.flags.all_flags().clone();
 
     let data = SaveData {
         meta: SaveMeta {
@@ -3205,9 +3383,11 @@ fn run_check(project_path: Option<String>) {
     let mut known_rooms = HashSet::new();
     let mut known_dialogs = HashSet::new();
     let mut known_items = HashSet::new();
+    let mut known_hotspots = HashSet::new();
     let mut exit_targets = Vec::new();
     let mut dialog_refs = Vec::new();
     let mut pickup_refs = Vec::new();
+    let mut use_on_refs = Vec::new();
 
     for entry in &rooms {
         match scene_manager.load_room_from_file(&entry.path) {
@@ -3218,6 +3398,7 @@ fn run_check(project_path: Option<String>) {
                         exit_targets.push((id.clone(), exit.target_room.clone()));
                     }
                     for hotspot in &room.hotspots {
+                        known_hotspots.insert(hotspot.id.clone());
                         if let Some(ref dialog_ref) = hotspot.dialog_ref {
                             dialog_refs.push((id.clone(), dialog_ref.clone()));
                         }
@@ -3241,10 +3422,25 @@ fn run_check(project_path: Option<String>) {
 
     for entry in &items {
         match item_registry.load_file(&entry.path) {
-            Ok(id) => { known_items.insert(id); }
+            Ok(id) => {
+                // Extract use_on references from item definitions
+                if let Some(item) = item_registry.get(&id) {
+                    for (hotspot_id, _) in &item.use_on {
+                        use_on_refs.push((id.clone(), hotspot_id.clone()));
+                    }
+                }
+                known_items.insert(id);
+            }
             Err(e) => eprintln!("  Failed to load item {}: {e}", entry.relative_path),
         }
     }
+
+    // Collect all cataloged asset file paths for existence checking
+    let asset_files: Vec<(String, std::path::PathBuf)> = catalog
+        .list(AssetType::Texture).iter()
+        .chain(catalog.list(AssetType::Audio).iter())
+        .map(|e| (e.relative_path.clone(), e.path.clone()))
+        .collect();
 
     // Run validation
     let errors = validate(
@@ -3254,7 +3450,9 @@ fn run_check(project_path: Option<String>) {
         &exit_targets,
         &dialog_refs,
         &pickup_refs,
-        &[],
+        &use_on_refs,
+        &known_hotspots,
+        &asset_files,
     );
 
     let error_count = errors.iter().filter(|e| e.severity == Severity::Error).count();
