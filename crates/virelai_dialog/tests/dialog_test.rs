@@ -340,3 +340,41 @@ text = "Goodbye."
     assert!(ai_node.constraints.is_none());
     assert!(ai_node.enabled); // default true
 }
+
+#[test]
+fn advance_through_ai_node() {
+    // Create a dialog with: say -> ai -> say
+    let toml_str = r#"
+[meta]
+character_id = "test_npc"
+
+[[nodes]]
+id = "start"
+type = "say"
+text = "Hello"
+next = "ai_node"
+
+[[nodes]]
+id = "ai_node"
+type = "ai"
+fallback = "Fallback text"
+next = "end"
+
+[[nodes]]
+id = "end"
+type = "say"
+text = "Goodbye"
+"#;
+    let mut engine = DialogEngine::new();
+    engine.load_from_toml(toml_str).unwrap();
+    let mut state = engine.start_dialog("test_npc", "start").unwrap();
+
+    state.advance(0, &engine); // start -> ai_node
+    assert_eq!(state.current_node_id, "ai_node");
+
+    state.advance(0, &engine); // ai_node -> end
+    assert_eq!(state.current_node_id, "end");
+
+    state.advance(0, &engine); // end -> finished
+    assert!(state.finished);
+}
