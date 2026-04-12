@@ -1491,22 +1491,43 @@ impl ApplicationHandler for App {
                 }
             }
         } else {
-            // Fallback: load from hardcoded test paths
-            self.scene_manager
-                .load_room_from_file(std::path::Path::new("test_rooms/tavern.ron"))
-                .ok();
-            self.scene_manager
-                .load_room_from_file(std::path::Path::new("test_rooms/street.ron"))
-                .ok();
-            self.dialog_engine
-                .load_file(std::path::Path::new("test_data/dialogs/innkeeper.toml"))
-                .ok();
-            self.item_registry
-                .load_file(std::path::Path::new("test_data/items/rusty_key.toml"))
-                .ok();
-            self.item_registry
-                .load_file(std::path::Path::new("test_data/items/oil_can.toml"))
-                .ok();
+            // Fallback: scan test directories for assets
+            let test_rooms = std::path::Path::new("test_rooms");
+            if test_rooms.is_dir() {
+                for entry in std::fs::read_dir(test_rooms).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("ron") {
+                        match self.scene_manager.load_room_from_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded room: {id}"),
+                            Err(e) => log::warn!("Failed to load room {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
+            let test_dialogs = std::path::Path::new("test_data/dialogs");
+            if test_dialogs.is_dir() {
+                for entry in std::fs::read_dir(test_dialogs).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                        match self.dialog_engine.load_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded dialog: {id}"),
+                            Err(e) => log::warn!("Failed to load dialog {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
+            let test_items = std::path::Path::new("test_data/items");
+            if test_items.is_dir() {
+                for entry in std::fs::read_dir(test_items).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                        match self.item_registry.load_file(&path) {
+                            Ok(id) => log::info!("Fallback loaded item: {id}"),
+                            Err(e) => log::warn!("Failed to load item {}: {e}", path.display()),
+                        }
+                    }
+                }
+            }
         }
 
         // Set the starting room
@@ -2247,9 +2268,12 @@ impl ApplicationHandler for App {
 
                     // Options menu
                     if self.mode == InteractionMode::OptionsMenu {
-                        if let (Some(ref ctx), Some(ref resolved)) =
-                            (&self.project_ctx, &self.resolved_settings)
-                        {
+                        if let Some(ref resolved) = &self.resolved_settings {
+                            let default_theme = MenuTheme::default();
+                            let (custom_defs, theme) = match &self.project_ctx {
+                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme()),
+                                None => (&[] as &[_], &default_theme),
+                            };
                             if let Some(font) = &self.bitmap_font {
                                 draw_options_menu(
                                     renderer,
@@ -2259,8 +2283,8 @@ impl ApplicationHandler for App {
                                     self.menu_panel_tex,
                                     self.options_tab,
                                     resolved,
-                                    ctx.custom_settings(),
-                                    ctx.menu_theme(),
+                                    custom_defs,
+                                    theme,
                                 );
                             }
                         }
@@ -2419,7 +2443,14 @@ fn run_game(project_flag: Option<String>, release: bool) {
         }
     } else {
         log::warn!("No project.toml found, using fallback test data paths");
-        (None, None, None, false)
+        // Provide default resolved settings so the options menu works even in fallback mode
+        let resolved = ResolvedSettings::merge(
+            &virelai_project::config::DisplayConfig::default(),
+            &virelai_project::config::AudioConfig::default(),
+            &PlayerSettings::default(),
+            &[],
+        );
+        (None, None, Some(resolved), false)
     };
 
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
