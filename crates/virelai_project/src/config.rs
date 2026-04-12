@@ -18,6 +18,8 @@ pub struct ProjectConfig {
     pub custom_settings: Vec<CustomSettingDef>,
     #[serde(default)]
     pub build: BuildConfig,
+    #[serde(default)]
+    pub ai: AIConfig,
 }
 
 /// Game identity metadata.
@@ -175,5 +177,41 @@ pub struct CustomSettingDef {
 pub struct BuildConfig {
     #[serde(default)]
     pub compress_saves: bool,
+}
+
+/// AI dialog generation configuration.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AIConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_ai_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_ai_model")]
+    pub model: String,
+    #[serde(default = "default_ai_key_env")]
+    pub api_key_env: String,
+    #[serde(default = "default_ai_timeout")]
+    pub timeout_secs: u32,
+    #[serde(default = "default_ai_max_tokens")]
+    pub max_tokens: u32,
+}
+
+fn default_ai_base_url() -> String { "https://api.openai.com/v1".to_string() }
+fn default_ai_model() -> String { "gpt-4-turbo".to_string() }
+fn default_ai_key_env() -> String { "OPENAI_API_KEY".to_string() }
+fn default_ai_timeout() -> u32 { 5 }
+fn default_ai_max_tokens() -> u32 { 200 }
+
+impl Default for AIConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: default_ai_base_url(),
+            model: default_ai_model(),
+            api_key_env: default_ai_key_env(),
+            timeout_secs: default_ai_timeout(),
+            max_tokens: default_ai_max_tokens(),
+        }
+    }
 }
 
