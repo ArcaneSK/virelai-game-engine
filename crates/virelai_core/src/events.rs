@@ -21,6 +21,14 @@ impl fmt::Display for Verb {
     }
 }
 
+/// Asset types that support hot reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadedAssetType {
+    Room,
+    Dialog,
+    Item,
+}
+
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     FlagChanged { key: String, value: bool },
@@ -35,6 +43,8 @@ pub enum EngineEvent {
     ItemRemoved { item_id: String },
     ItemUsedOnHotspot { item_id: String, hotspot_id: String },
     VerbChanged { verb: Verb },
+    /// An asset was hot-reloaded.
+    AssetReloaded { path: String, asset_type: ReloadedAssetType },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
