@@ -104,6 +104,9 @@ name = "Difficulty"
 type = "choice"
 options = ["Easy", "Normal", "Hard"]
 default = "Normal"
+
+[build]
+compress_saves = false
 ```
 
 **All sections are optional.** Omitted sections use engine defaults. All paths in `[paths]` are relative to the project root and have defaults:
@@ -138,7 +141,8 @@ difficulty = "Hard"
 
 **Types:**
 
-- `ProjectConfig` — deserialized from project.toml. All fields optional with serde defaults.
+- `ProjectConfig` — deserialized from project.toml. Contains `project: ProjectInfo`, `display: DisplayConfig`, `audio: AudioConfig`, `paths: PathsConfig`, `menu_theme: MenuTheme`, `custom_settings: Vec<CustomSettingDef>`, `build: BuildConfig`. All sections optional with serde defaults.
+- `BuildConfig` — `compress_saves: bool` (default false). Extensible for future build settings.
 - `PlayerSettings` — deserialized from settings.toml. All fields optional.
 - `ResolvedSettings` — the merged result. Methods: `display_width()`, `display_height()`, `fullscreen()`, `music_volume()`, `sfx_volume()`, `get_custom(id) -> Option<SettingValue>`.
 - `SettingValue` — enum: `Bool(bool)`, `Int(i32)`, `Text(String)`.
@@ -233,9 +237,15 @@ struct AssetEntry {
 - `list(asset_type: AssetType) -> &[AssetEntry]` — all assets of a type
 - `find(relative_path: &str) -> Option<&AssetEntry>` — look up by relative path
 - `count() -> usize` — total asset count
-- `validate(scene_manager, dialog_engine, item_registry) -> Vec<ValidationError>` — cross-reference validation (used by `virelai check`)
+- `rescan(project: &ProjectContext)` — re-walk directories to pick up new/removed files
 
-### Validation Checks (for `virelai check`)
+### Validation (for `virelai check`)
+
+Validation logic lives in `virelai_asset/src/validation.rs` but takes simple data (sets of known IDs) rather than full engine types. This avoids `virelai_asset` depending on `virelai_scene`, `virelai_dialog`, or `virelai_inventory`. The binary crate extracts ID sets from the loaded engines and passes them to the validator.
+
+`validate(catalog, known_room_ids, known_dialog_ids, known_item_ids) -> Vec<ValidationError>`
+
+### Validation Checks
 
 - All rooms referenced by exit `target_room` fields exist as loaded rooms
 - All `dialog_ref` character IDs have matching dialog files
@@ -283,6 +293,10 @@ struct FileChange {
 enum ChangeType { Created, Modified, Removed }
 ```
 
+### Debouncing
+
+Editors often produce multiple file system events for a single save (write temp file → rename → delete backup). The watcher debounces events: changes to the same file within 200ms are coalesced into a single `Modified` event. The `poll()` method handles this internally.
+
 ### Reload Logic (in game loop)
 
 Each frame, call `watcher.poll()`. For each change:
@@ -295,8 +309,14 @@ Each frame, call `watcher.poll()`. For each change:
 
 New variants added to `EngineEvent`:
 ```
-AssetReloaded { path: String, asset_type: String }
+AssetReloaded { path: String, asset_type: ReloadedAssetType }
 ```
+
+`ReloadedAssetType` is a small enum defined in `virelai_core` (not the full `AssetType` from `virelai_asset`), since `virelai_core` cannot depend on `virelai_asset`:
+```
+enum ReloadedAssetType { Room, Dialog, Item }
+```
+This covers the three file types that Phase 5 hot-reloads. If texture/audio hot reload is added later, new variants are added here.
 
 ---
 
@@ -327,6 +347,8 @@ No dialog state saved — if the player is mid-dialog, the save captures room/po
 
 ### SaveManager
 
+`SaveManager` is a stateless namespace (all methods are associated functions, no `self`). It does not hold state — the saves directory is passed to each call. This makes it trivially testable and avoids lifetime concerns.
+
 - `save(slot, data, saves_dir, compress) -> VirelaiResult<()>` — writes `save_{slot}.ron` (uncompressed) or `save_{slot}.ron.zst` (compressed)
 - `load(slot, saves_dir) -> VirelaiResult<SaveData>` — reads and deserializes. Auto-detects format: tries zstd first, falls back to plain RON.
 - `list_saves(saves_dir) -> Vec<SaveSlotInfo>` — returns metadata for all save files
@@ -342,12 +364,14 @@ struct SaveSlotInfo {
 
 ### Compression Toggle
 
-Controlled by `compress_saves` field in project.toml `[build]` section (default: false for dev). Can also be toggled by `virelai run --release`.
+Controlled by `compress_saves` field in project.toml `[build]` section (default: false). Can also be toggled by `virelai run --release`.
 
 ```toml
 [build]
 compress_saves = false
 ```
+
+**`--release` flag semantics:** `virelai run --release` forces `compress_saves = true` regardless of the project.toml value. It does not affect any other behavior in Phase 5 — logging verbosity and debug overlays are future concerns (Phase 7). The flag exists now to establish the convention.
 
 ### Save Triggers
 
