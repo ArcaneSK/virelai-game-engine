@@ -1,7 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomDef {
     pub id: String,
     pub background_color: (f32, f32, f32, f32),
@@ -13,27 +13,27 @@ pub struct RoomDef {
     pub music: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayerDef {
     pub image: String,
     pub scroll_factor: f32,
     pub depth: f32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WalkAreaDef {
     pub id: String,
     pub polygon: Vec<(f32, f32)>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WalkbehindDef {
     pub image: String,
     pub position: (f32, f32),
     pub baseline_y: f32,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotspotDef {
     pub id: String,
     pub name: String,
@@ -50,7 +50,7 @@ pub struct HotspotDef {
     pub interactable_when: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExitDef {
     pub id: String,
     pub target_room: String,
@@ -61,6 +61,11 @@ pub struct ExitDef {
 impl RoomDef {
     pub fn from_ron(ron_str: &str) -> Result<Self, String> {
         ron::from_str(ron_str).map_err(|e| format!("Failed to parse room RON: {e}"))
+    }
+
+    pub fn to_ron(&self) -> Result<String, String> {
+        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
+            .map_err(|e| format!("Failed to serialize room: {e}"))
     }
 
     pub fn from_file(path: &std::path::Path) -> Result<Self, String> {

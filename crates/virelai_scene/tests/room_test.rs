@@ -96,3 +96,18 @@ fn room_with_music() {
     let room: RoomDef = ron::from_str(ron).unwrap();
     assert_eq!(room.music.as_deref(), Some("bar_theme.ogg"));
 }
+
+#[test]
+fn room_serialize_round_trip() {
+    let original: RoomDef = ron::from_str(SAMPLE_ROOM).expect("Failed to parse RON");
+    let serialized = original.to_ron().expect("Failed to serialize");
+    let deserialized: RoomDef = ron::from_str(&serialized).expect("Failed to re-parse RON");
+    assert_eq!(original.id, deserialized.id);
+    assert_eq!(original.layers.len(), deserialized.layers.len());
+    assert_eq!(original.walk_areas.len(), deserialized.walk_areas.len());
+    assert_eq!(original.hotspots.len(), deserialized.hotspots.len());
+    assert_eq!(original.exits.len(), deserialized.exits.len());
+    assert_eq!(original.music, deserialized.music);
+    assert_eq!(original.hotspots[0].id, deserialized.hotspots[0].id);
+    assert_eq!(original.exits[0].target_room, deserialized.exits[0].target_room);
+}
