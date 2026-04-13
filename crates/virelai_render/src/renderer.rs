@@ -171,6 +171,16 @@ impl Renderer {
         self.texture_bind_groups.clear();
     }
 
+    /// Returns the number of draw commands currently queued. Call before render() clears the queue.
+    pub fn draw_call_count(&self) -> usize {
+        self.draw_queue.len()
+    }
+
+    /// Returns the number of loaded textures.
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
     /// Queue a draw command for the next render call.
     pub fn draw(&mut self, cmd: DrawCommand) {
         self.draw_queue.push(cmd);

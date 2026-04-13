@@ -71,6 +71,8 @@ impl WalkGrid {
     pub fn width(&self) -> usize { self.w }
     pub fn height(&self) -> usize { self.h }
     pub fn cell_size(&self) -> f32 { self.cell_size }
+    pub fn origin(&self) -> Vector2 { self.origin }
+    pub fn walkable_data(&self) -> &[bool] { &self.walkable }
 
     pub fn set_walkable(&mut self, x: usize, y: usize, walkable: bool) {
         if x < self.w && y < self.h {

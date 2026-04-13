@@ -56,6 +56,11 @@ impl SceneManager {
     pub fn current_room(&self) -> Option<&RoomDef> {
         self.current_room_id.as_ref().and_then(|id| self.rooms.get(id))
     }
+
+    /// Get all room IDs. Used by debug console for tab completion and room listing.
+    pub fn room_ids(&self) -> Vec<String> {
+        self.rooms.keys().cloned().collect()
+    }
 }
 
 impl Default for SceneManager {

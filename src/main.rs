@@ -1244,6 +1244,7 @@ fn draw_verb_bar(
             Color::WHITE,
             FONT_SCALE,
             952.0,
+            0.0,
         );
     }
 
@@ -1256,6 +1257,7 @@ fn draw_verb_bar(
         Color::WHITE,
         FONT_SCALE,
         952.0,
+        0.0,
     );
 }
 
@@ -1288,6 +1290,7 @@ fn draw_verb_coin(
         Color::WHITE,
         FONT_SCALE,
         971.0,
+        0.0,
     );
     font.draw_text(
         renderer,
@@ -1296,6 +1299,7 @@ fn draw_verb_coin(
         Color::WHITE,
         FONT_SCALE,
         971.0,
+        0.0,
     );
     font.draw_text(
         renderer,
@@ -1304,6 +1308,7 @@ fn draw_verb_coin(
         Color::WHITE,
         FONT_SCALE,
         971.0,
+        0.0,
     );
     font.draw_text(
         renderer,
@@ -1312,6 +1317,7 @@ fn draw_verb_coin(
         Color::WHITE,
         FONT_SCALE,
         971.0,
+        0.0,
     );
 }
 
@@ -1342,6 +1348,7 @@ fn draw_inventory_panel(
         Color::WHITE,
         FONT_SCALE,
         961.0,
+        0.0,
     );
 
     let items = inventory.items();
@@ -1380,6 +1387,7 @@ fn draw_inventory_panel(
             Color::WHITE,
             1.5,
             963.0,
+            0.0,
         );
     }
 }
@@ -1429,7 +1437,7 @@ fn draw_options_menu(
         } else {
             Color::WHITE
         };
-        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, font_scale, 973.0);
+        font.draw_text(renderer, label, Vector2::new(tx, MENU_TAB_Y), color, font_scale, 973.0, 0.0);
     }
 
     // Content based on active tab
@@ -1449,6 +1457,7 @@ fn draw_options_menu(
         Color::new(1.0, 0.4, 0.4, 1.0),
         font_scale,
         973.0,
+        0.0,
     );
 }
 
@@ -1462,15 +1471,15 @@ fn draw_display_tab(
     let mut y = MENU_CONTENT_Y;
 
     // Resolution
-    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, "Resolution:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     let res_text = format!("< {}x{} >", resolved.display_width(), resolved.display_height());
-    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, &res_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     y += MENU_ROW_HEIGHT;
 
     // Fullscreen
-    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
-    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
 }
 
 fn draw_audio_tab(
@@ -1483,12 +1492,12 @@ fn draw_audio_tab(
     let mut y = MENU_CONTENT_Y;
 
     // Music Volume
-    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, "Music Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.music_volume(), 100, font_scale);
     y += MENU_ROW_HEIGHT;
 
     // SFX Volume
-    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
 }
 
@@ -1504,7 +1513,7 @@ fn draw_custom_tab(
     let mut y = MENU_CONTENT_Y;
 
     for def in custom_defs {
-        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0);
+        font.draw_text(renderer, &format!("{}:", def.name), Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
 
         match def.setting_type.as_str() {
             "toggle" => {
@@ -1513,7 +1522,7 @@ fn draw_custom_tab(
                     _ => false,
                 };
                 let text = if val { "ON" } else { "OFF" };
-                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+                font.draw_text(renderer, text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
             }
             "slider" => {
                 let val = match resolved.get_custom(&def.id) {
@@ -1529,7 +1538,7 @@ fn draw_custom_tab(
                     _ => String::new(),
                 };
                 let text = format!("< {} >", val);
-                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0);
+                font.draw_text(renderer, &text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
             }
             _ => {}
         }
@@ -1538,7 +1547,7 @@ fn draw_custom_tab(
     }
 
     if custom_defs.is_empty() {
-        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), font_scale, 973.0);
+        font.draw_text(renderer, "(No custom settings)", Vector2::new(MENU_LABEL_X, y), Color::new(0.6, 0.6, 0.6, 1.0), font_scale, 973.0, 0.0);
     }
 }
 
@@ -1583,7 +1592,7 @@ fn draw_slider(
 
     // Numeric label
     let label = format!("{}", value);
-    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, font_scale, 973.0);
+    font.draw_text(renderer, &label, Vector2::new(x + bar_width + 10.0, y), Color::WHITE, font_scale, 973.0, 0.0);
 }
 
 /// Draw the cursor verb indicator dot.
@@ -2519,6 +2528,7 @@ impl ApplicationHandler for App {
                                 Color::WHITE,
                                 FONT_SCALE,
                                 900.0,
+                                0.0,
                             );
                         }
                     }
@@ -2600,6 +2610,7 @@ impl ApplicationHandler for App {
                                 Color::WHITE,
                                 1.5,
                                 999.0,
+                                0.0,
                             );
                         }
                     }
@@ -2658,6 +2669,7 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
         WK::KeyW => KeyCode::KeyW,
         WK::KeyS => KeyCode::KeyS,
         WK::Backquote => KeyCode::Backquote,
+        WK::Backspace => KeyCode::Backspace,
         WK::F1 => KeyCode::F1,
         WK::F5 => KeyCode::F5,
         WK::F9 => KeyCode::F9,
