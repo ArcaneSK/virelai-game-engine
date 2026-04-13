@@ -4,6 +4,8 @@
 
 Each phase produces working, testable software. Phases are sequential — each builds on the previous.
 
+**After every phase:** Update `README.md` with any new CLI commands, data formats, controls, editor features, or architectural changes introduced by that phase. The README is the single source of truth for how to build, run, and use the engine.
+
 ## Phase 1: Foundation & Window
 **Crates:** `virelai_core`, `virelai_render` (basics), `virelai_input` (basics)
 **Milestone:** Window opens, clears to a color, handles keyboard/mouse input, events flow through the bus.
