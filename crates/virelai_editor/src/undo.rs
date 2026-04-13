@@ -683,6 +683,7 @@ fn set_optional_string_field(
             match field {
                 "dialog_ref" => h.dialog_ref = value.clone(),
                 "pickup_item" => h.pickup_item = value.clone(),
+                "script_hooks" => h.script_hooks = value.clone(),
                 _ => {}
             }
         }

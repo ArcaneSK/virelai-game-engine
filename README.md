@@ -34,7 +34,7 @@ cargo test --workspace
 
 ## Architecture
 
-Virelai is organized as a Cargo workspace with 14 crates:
+Virelai is organized as a Cargo workspace with 15 crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -50,6 +50,7 @@ Virelai is organized as a Cargo workspace with 14 crates:
 | `virelai_asset` | Asset catalog, file watcher, hot reload, validation |
 | `virelai_ai` | AI dialog generation via HTTP API (OpenAI-compatible) |
 | `virelai_debug` | Debug overlay, console with 16 commands, perf stats |
+| `virelai_script` | Python scripting via PyO3 (event handlers, engine API, hot reload) |
 | `virelai_editor` | Scene editor logic (state, undo/redo, panels, I/O) |
 | `virelai_editor_bin` | Standalone editor application (egui + wgpu) |
 
@@ -88,6 +89,8 @@ my-game/
       oil_can.toml
   dialogs/
     innkeeper.toml          # Dialog trees (TOML format)
+  scripts/
+    example.py              # Python scripts (auto-loaded)
   art/                      # Textures (.png)
   audio/                    # Music/SFX (.ogg)
   saves/                    # Save files (auto-created)
@@ -117,6 +120,7 @@ dialogs = "dialogs"
 items = "data/items"
 art = "art"
 audio = "audio"
+scripts = "scripts"
 saves = "saves"
 
 [ai]
@@ -274,6 +278,8 @@ With an item selected from inventory, left-clicking a hotspot uses that item on 
 - `reload` -- force hot reload
 - `save <slot>` / `load <slot>` -- save/load game
 - `overlay <type>` -- toggle overlay layer (hotspots/walkgrid/walkareas/exits/perf/player)
+- `py <expr>` -- evaluate a Python expression and print the result
+- `py exec <code>` -- execute Python code (mutations are applied to game state)
 - `clear` -- clear console output
 
 ### Options Menu
@@ -352,12 +358,91 @@ api_key_env = ""
 
 If AI generation fails (network error, timeout, constraint violation), the engine displays the node's `fallback` text. The game always works without AI -- every AI node has scripted fallback content.
 
+## Python Scripting
+
+Virelai supports Python scripting for game logic via PyO3 (CPython FFI). Scripts live in the project's `scripts/` directory and are loaded automatically at startup.
+
+### Writing Scripts
+
+Create `.py` files in your project's `scripts/` directory (configured via `[paths]` in project.toml):
+
+```python
+from virelai import ctx, on_event
+
+@on_event("room.enter")
+def on_enter_tavern(event):
+    if event["room_id"] == "tavern":
+        ctx.log("Player entered the tavern!")
+        if not ctx.flags.get("tavern_visited"):
+            ctx.flags.set("tavern_visited", True)
+            ctx.dialog.start("innkeeper", "greeting")
+
+@on_event("hotspot.interact")
+def on_barrel_interact(event):
+    if event["hotspot_id"] == "barrel" and not ctx.flags.get("found_key"):
+        ctx.flags.set("found_key", True)
+        ctx.inventory.add("rusty_key")
+        ctx.log("Found a rusty key in the barrel!")
+```
+
+### The @on_event Decorator
+
+Register handlers for engine events:
+
+| Event | Fields |
+|-------|--------|
+| `room.enter` | `room_id` |
+| `room.exit` | `room_id` |
+| `hotspot.interact` | `hotspot_id` |
+| `dialog.start` | `character_id` |
+| `dialog.end` | `character_id` |
+| `dialog.choice` | `choice_index` |
+| `dialog.node` | `node_id`, `text` |
+| `item.pickup` | `item_id` |
+| `item.remove` | `item_id` |
+| `item.use` | `item_id`, `hotspot_id` |
+| `flag.changed` | `key`, `value` |
+| `verb.changed` | `verb` |
+
+### Available ctx APIs
+
+| API | Methods |
+|-----|---------|
+| `ctx.flags` | `get(name)`, `set(name, value)`, `all()` |
+| `ctx.inventory` | `has(item_id)`, `items()`, `add(item_id)`, `remove(item_id)` |
+| `ctx.dialog` | `active()`, `node_id()`, `node_text()`, `start(character_id, start_node)` |
+| `ctx.scene` | `current_room()`, `hotspots()`, `hotspot_name(id)`, `go_to_room(room_id)` |
+| `ctx.camera` | `position()`, `set_position(x, y)`, `set_follow_speed(speed)` |
+| `ctx.audio` | `play_music(path)`, `stop_music()` |
+| `ctx.animation` | `state()`, `set_state(state_name)` |
+| `ctx.player` | `position()`, `set_position(x, y)`, `walk_to(x, y)` |
+| `ctx.draw` | `text(text, x, y, ...)`, `rect(x, y, w, h, ...)`, `clear()` |
+| `ctx.log(msg)` | Log a message to the engine console |
+
+Read operations return current engine state. Write operations (set, add, remove, start, go_to_room, etc.) are queued as actions and applied by the game loop after all handlers for an event have run.
+
+### Debug Console
+
+Use the `py` command in the debug console (open with backtick key):
+
+```
+> py ctx.flags.all()
+{'tavern_visited': True, 'found_key': False}
+
+> py exec ctx.flags.set("found_key", True)
+OK
+
+> py exec ctx.inventory.add("rusty_key")
+OK
+```
+
 ## Hot Reload
 
 While the game is running, editing and saving data files triggers automatic reload:
 - `.ron` room files -- room reloaded, walk grid rebuilt
 - `.toml` dialog files -- dialog tree reloaded
 - `.toml` item files -- item definitions reloaded
+- `.py` script files -- script reloaded, handlers re-registered
 
 Debounce: 200ms (multiple rapid saves coalesce into one reload).
 
@@ -396,6 +481,7 @@ cargo clippy --workspace -- -D warnings
 | Editor UI | egui |
 | Serialization | RON (rooms), TOML (dialogs, items, config) |
 | AI | reqwest (HTTP client for OpenAI-compatible APIs) |
+| Scripting | PyO3 (CPython FFI) |
 | CLI | clap |
 | File watching | notify |
 | Save compression | zstd |

@@ -48,6 +48,8 @@ pub struct HotspotDef {
     pub visible_when: Vec<String>,
     #[serde(default)]
     pub interactable_when: Vec<String>,
+    #[serde(default)]
+    pub script_hooks: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

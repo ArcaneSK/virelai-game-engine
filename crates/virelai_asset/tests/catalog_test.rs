@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use virelai_asset::catalog::*;
 
 fn setup_test_project(suffix: &str) -> PathBuf {
@@ -29,17 +29,23 @@ fn setup_test_project(suffix: &str) -> PathBuf {
     root
 }
 
+fn make_scan_dirs(root: &Path) -> ScanDirs {
+    ScanDirs {
+        project_root: root.to_path_buf(),
+        rooms: root.join("data/rooms"),
+        dialogs: root.join("dialogs"),
+        items: root.join("data/items"),
+        art: root.join("art"),
+        audio: root.join("audio"),
+        scripts: root.join("scripts"),
+    }
+}
+
 #[test]
 fn scan_finds_all_types() {
     let root = setup_test_project("scan");
-    let catalog = AssetCatalog::scan(
-        &root,
-        &root.join("data/rooms"),
-        &root.join("dialogs"),
-        &root.join("data/items"),
-        &root.join("art"),
-        &root.join("audio"),
-    );
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
     assert_eq!(catalog.count(), 7);
     let _ = fs::remove_dir_all(&root);
 }
@@ -47,14 +53,8 @@ fn scan_finds_all_types() {
 #[test]
 fn list_by_type() {
     let root = setup_test_project("list");
-    let catalog = AssetCatalog::scan(
-        &root,
-        &root.join("data/rooms"),
-        &root.join("dialogs"),
-        &root.join("data/items"),
-        &root.join("art"),
-        &root.join("audio"),
-    );
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
     assert_eq!(catalog.list(AssetType::Room).len(), 2);
     assert_eq!(catalog.list(AssetType::Dialog).len(), 1);
     assert_eq!(catalog.list(AssetType::Item).len(), 2);
@@ -66,14 +66,8 @@ fn list_by_type() {
 #[test]
 fn find_by_relative_path() {
     let root = setup_test_project("find");
-    let catalog = AssetCatalog::scan(
-        &root,
-        &root.join("data/rooms"),
-        &root.join("dialogs"),
-        &root.join("data/items"),
-        &root.join("art"),
-        &root.join("audio"),
-    );
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
     let entry = catalog.find("data/rooms/tavern.ron");
     assert!(entry.is_some());
     assert_eq!(entry.unwrap().asset_type, AssetType::Room);
@@ -84,25 +78,28 @@ fn find_by_relative_path() {
 #[test]
 fn rescan_picks_up_new_files() {
     let root = setup_test_project("rescan");
-    let mut catalog = AssetCatalog::scan(
-        &root,
-        &root.join("data/rooms"),
-        &root.join("dialogs"),
-        &root.join("data/items"),
-        &root.join("art"),
-        &root.join("audio"),
-    );
+    let dirs = make_scan_dirs(&root);
+    let mut catalog = AssetCatalog::scan(&dirs);
     assert_eq!(catalog.list(AssetType::Room).len(), 2);
     // Add a new room
     fs::write(root.join("data/rooms/castle.ron"), "()").unwrap();
-    catalog.rescan(
-        &root,
-        &root.join("data/rooms"),
-        &root.join("dialogs"),
-        &root.join("data/items"),
-        &root.join("art"),
-        &root.join("audio"),
-    );
+    catalog.rescan(&dirs);
     assert_eq!(catalog.list(AssetType::Room).len(), 3);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scan_finds_python_scripts() {
+    let root = setup_test_project("scripts_scan");
+    let scripts_dir = root.join("scripts");
+    fs::create_dir_all(&scripts_dir).unwrap();
+    fs::write(scripts_dir.join("door_handler.py"), "# test script").unwrap();
+    fs::write(scripts_dir.join("tavern_logic.py"), "# test script").unwrap();
+
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
+    let scripts = catalog.list(AssetType::Script);
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts.iter().any(|e| e.relative_path.contains("door_handler.py")));
     let _ = fs::remove_dir_all(&root);
 }

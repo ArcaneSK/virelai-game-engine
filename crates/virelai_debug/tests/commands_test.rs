@@ -166,3 +166,51 @@ fn parse_clear_returns_none_action() {
     // Clear is handled by the console itself, but the command still returns None
     assert!(matches!(action, ConsoleAction::None));
 }
+
+#[test]
+fn parse_py_eval_returns_py_eval_action() {
+    let ctx = test_context();
+    let (output, action) = execute_command("py 2 + 2", &ctx);
+    assert!(output.iter().any(|l| l.contains("Evaluating")));
+    assert!(
+        matches!(action, ConsoleAction::PyEval { ref code } if code == "2 + 2")
+    );
+}
+
+#[test]
+fn parse_py_exec_returns_py_exec_action() {
+    let ctx = test_context();
+    let (output, action) = execute_command("py exec ctx.flags.set('test', True)", &ctx);
+    assert!(output.iter().any(|l| l.contains("Executing")));
+    assert!(
+        matches!(action, ConsoleAction::PyExec { ref code } if code == "ctx.flags.set('test', True)")
+    );
+}
+
+#[test]
+fn parse_py_alone_returns_usage() {
+    let ctx = test_context();
+    let (output, action) = execute_command("py", &ctx);
+    assert!(output.iter().any(|l| l.contains("Usage")));
+    assert!(matches!(action, ConsoleAction::None));
+}
+
+#[test]
+fn parse_py_exec_no_code_returns_usage() {
+    let ctx = test_context();
+    let (output, action) = execute_command("py exec", &ctx);
+    assert!(output.iter().any(|l| l.contains("Usage")));
+    assert!(matches!(action, ConsoleAction::None));
+}
+
+#[test]
+fn help_mentions_py_command() {
+    let ctx = test_context();
+    let (output, _) = execute_command("help", &ctx);
+    assert!(output.iter().any(|l| l.contains("py")));
+}
+
+#[test]
+fn command_names_includes_py() {
+    assert!(COMMAND_NAMES.contains(&"py"));
+}

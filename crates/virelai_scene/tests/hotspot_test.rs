@@ -17,6 +17,7 @@ fn test_hotspots() -> Vec<Hotspot> {
             pickup_item: None,
             visible_when: vec![],
             interactable_when: vec![],
+            script_hooks: None,
         },
         Hotspot {
             id: "lamp".to_string(),
@@ -30,6 +31,7 @@ fn test_hotspots() -> Vec<Hotspot> {
             pickup_item: None,
             visible_when: vec![],
             interactable_when: vec![],
+            script_hooks: None,
         },
     ]
 }

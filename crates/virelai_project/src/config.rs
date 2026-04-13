@@ -86,6 +86,8 @@ pub struct PathsConfig {
     pub audio: String,
     #[serde(default = "default_saves_path")]
     pub saves: String,
+    #[serde(default = "default_scripts_path")]
+    pub scripts: String,
 }
 
 fn default_rooms_path() -> String { "data/rooms".to_string() }
@@ -94,6 +96,7 @@ fn default_items_path() -> String { "data/items".to_string() }
 fn default_art_path() -> String { "art".to_string() }
 fn default_audio_path() -> String { "audio".to_string() }
 fn default_saves_path() -> String { "saves".to_string() }
+fn default_scripts_path() -> String { "scripts".to_string() }
 
 impl Default for PathsConfig {
     fn default() -> Self {
@@ -104,6 +107,7 @@ impl Default for PathsConfig {
             art: default_art_path(),
             audio: default_audio_path(),
             saves: default_saves_path(),
+            scripts: default_scripts_path(),
         }
     }
 }
