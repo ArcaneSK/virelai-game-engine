@@ -116,6 +116,21 @@ impl Renderer {
         })
     }
 
+    /// Returns a reference to the wgpu device.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// Returns a reference to the wgpu queue.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Returns the surface texture format.
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.surface_config.format
+    }
+
     /// Handle window resize.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {

@@ -13,6 +13,8 @@ members = [
     "crates/virelai_asset",
     "crates/virelai_ai",
     "crates/virelai_debug",
+    "crates/virelai_editor",
+    "crates/virelai_editor_bin",
 ]
 
 [workspace.package]
@@ -34,6 +36,8 @@ virelai_project = { path = "crates/virelai_project" }
 virelai_asset = { path = "crates/virelai_asset" }
 virelai_ai = { path = "crates/virelai_ai" }
 virelai_debug = { path = "crates/virelai_debug" }
+virelai_editor = { path = "crates/virelai_editor" }
+egui = "0.34"
 toml = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde_json = "1"

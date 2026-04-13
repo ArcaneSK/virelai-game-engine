@@ -1,0 +1,24 @@
+[package]
+name = "virelai_editor_bin"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "virelai-editor"
+path = "src/main.rs"
+
+[dependencies]
+virelai_editor.workspace = true
+virelai_core.workspace = true
+virelai_render.workspace = true
+virelai_scene.workspace = true
+virelai_project.workspace = true
+virelai_asset.workspace = true
+egui.workspace = true
+egui-wgpu = "0.34"
+egui-winit = "0.34"
+wgpu = "29"
+winit = "0.30"
+log.workspace = true
+env_logger.workspace = true
+pollster.workspace = true

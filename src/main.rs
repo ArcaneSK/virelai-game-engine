@@ -22,6 +22,12 @@ enum Commands {
         #[arg(long)]
         release: bool,
     },
+    /// Launch the scene editor
+    Editor {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Validate project files
     Check {
         /// Path to project.toml
@@ -3046,6 +3052,9 @@ fn main() {
     let cli = Cli::parse();
 
     match cli.command {
+        Some(Commands::Editor { project: _ }) => {
+            println!("Run the editor with: cargo run -p virelai_editor_bin");
+        }
         Some(Commands::Check { project }) => {
             run_check(project);
         }
