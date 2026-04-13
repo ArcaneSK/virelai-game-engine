@@ -19,6 +19,7 @@ egui-wgpu = "0.34"
 egui-winit = "0.34"
 wgpu = "29"
 winit = "0.30"
+rfd = "0.15"
 log.workspace = true
 env_logger.workspace = true
 pollster.workspace = true
