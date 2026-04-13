@@ -1,0 +1,19 @@
+[package]
+name = "virelai_script"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+log.workspace = true
+
+[features]
+default = ["pyo3"]
+pyo3 = ["dep:pyo3"]
+
+[dependencies.pyo3]
+workspace = true
+optional = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
