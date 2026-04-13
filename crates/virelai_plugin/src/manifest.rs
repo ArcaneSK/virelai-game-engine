@@ -86,10 +86,10 @@ impl PluginManifest {
         }
 
         // Patch: if manifest uses "x", any patch matches. Otherwise exact match.
-        if manifest_parts.len() >= 3 && engine_parts.len() >= 3 {
-            if manifest_parts[2] != "x" && manifest_parts[2] != engine_parts[2] {
-                return false;
-            }
+        if manifest_parts.len() >= 3 && engine_parts.len() >= 3
+            && manifest_parts[2] != "x" && manifest_parts[2] != engine_parts[2]
+        {
+            return false;
         }
 
         true
