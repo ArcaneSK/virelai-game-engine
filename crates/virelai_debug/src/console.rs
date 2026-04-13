@@ -1,3 +1,8 @@
+use virelai_core::{Color, Rect, Vector2};
+use virelai_render::bitmap_font::BitmapFont;
+use virelai_render::renderer::Renderer;
+use virelai_render::sprite::DrawCommand;
+
 const MAX_OUTPUT_LINES: usize = 100;
 
 /// Text-based debug console with input buffer, output log, history, and tab completion.
@@ -174,4 +179,57 @@ impl Default for DebugConsole {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Render the debug console.
+/// `screen_width` and `screen_height` are the viewport dimensions.
+pub fn draw_console(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    console: &DebugConsole,
+    bg_tex: usize,
+    screen_width: f32,
+    screen_height: f32,
+    depth: f32,
+) {
+    let console_height = screen_height * 0.5;
+    let console_y = screen_height - console_height;
+    let font_scale = 1.5;
+    let line_height = font.glyph_height as f32 * font_scale;
+    let padding = 8.0;
+
+    // Background
+    renderer.draw(DrawCommand {
+        texture_index: bg_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(0.0, console_y),
+        size: Vector2::new(screen_width, console_height),
+        depth,
+        scroll_factor: 0.0,
+    });
+
+    // Output lines (draw from bottom up, leaving room for input line)
+    let input_y = screen_height - line_height - padding;
+    let max_visible_lines = ((console_height - line_height - padding * 3.0) / line_height) as usize;
+    let lines = console.output_lines();
+    let start = lines.len().saturating_sub(max_visible_lines);
+
+    for (i, line) in lines[start..].iter().enumerate() {
+        let y = console_y + padding + i as f32 * line_height;
+        // Screen-space, does not scroll
+        font.draw_text(
+            renderer, line,
+            Vector2::new(padding, y),
+            Color::WHITE, font_scale, depth + 1.0, 0.0,
+        );
+    }
+
+    // Input line with prompt (screen-space, does not scroll)
+    let cursor_char = if console.cursor_visible() { "_" } else { " " };
+    let input_text = format!("> {}{}", console.input_buffer(), cursor_char);
+    font.draw_text(
+        renderer, &input_text,
+        Vector2::new(padding, input_y),
+        Color::WHITE, font_scale, depth + 1.0, 0.0,
+    );
 }
