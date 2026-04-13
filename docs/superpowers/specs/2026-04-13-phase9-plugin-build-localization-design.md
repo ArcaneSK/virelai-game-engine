@@ -109,6 +109,13 @@ Methods:
 - `script_paths() -> Vec<PathBuf>` — all script files from all plugins
 - `data_dirs() -> Vec<(AssetType, PathBuf)>` — all data directories to merge into catalog
 
+### Namespace Collision Rules
+
+If a plugin provides a file with the same relative path as a project file (e.g., both have `data/rooms/tavern.ron`):
+- **Project files always take precedence** over plugin files
+- Among plugins, later plugins (in dependency order) override earlier ones
+- A warning is logged for each collision: `"Plugin 'my_plugin' provides data/rooms/tavern.ron but project file takes precedence"`
+
 ### Key Design
 
 Plugins don't introduce new code loading. Scripts go through the existing `ScriptRuntime`. Data files use existing parsers. Assets are discovered by `AssetCatalog`. The plugin system is an **organization and discovery** layer on top of existing infrastructure.
@@ -155,17 +162,17 @@ No subcommand defaults to `run` (existing behavior).
 Custom simple format — individually compressed entries with a manifest:
 
 ```
-Header:
+Header (20 bytes):
   [4 bytes] Magic: "VPAK"
   [4 bytes] Version: u32 (1)
   [4 bytes] Entry count: u32
-  [4 bytes] Manifest offset: u32
+  [8 bytes] Manifest offset: u64
 
 Body:
   [... zstd-compressed file data blocks, concatenated ...]
 
-Footer (at manifest offset):
-  [JSON manifest: array of VpakEntry]
+Footer (from manifest_offset to EOF):
+  [zstd-compressed JSON manifest: array of VpakEntry]
 ```
 
 ```
@@ -177,7 +184,7 @@ VpakEntry {
 }
 ```
 
-Each file is individually zstd-compressed. The manifest is JSON at the end of the file (also zstd-compressed). The engine reads the manifest first, then seeks to individual entries on demand.
+Each file is individually zstd-compressed. The manifest is a zstd-compressed JSON block at the end of the file, spanning from `manifest_offset` to EOF. The engine reads the header (20 bytes), seeks to `manifest_offset`, reads and decompresses the rest of the file as the manifest, then uses the manifest to seek to individual entries on demand.
 
 ### VpakWriter (for virelai build/pack)
 
@@ -299,6 +306,17 @@ pub struct DialogNode {
 
 Backward compatible via `#[serde(default)]`. Existing dialog files work unchanged.
 
+`DialogChoice` also gains the same field:
+```rust
+pub struct DialogChoice {
+    // ... existing fields ...
+    #[serde(default)]
+    pub text_key: Option<String>,
+}
+```
+
+Choice text follows the same resolution: `text_key` lookup → inline `text` fallback. This ensures player-facing choice options are localizable too.
+
 ### Text Resolution at Runtime
 
 ```
@@ -388,7 +406,7 @@ pub enum AssetType { Room, Dialog, Item, Texture, Audio, Script, Plugin, LocaleT
 
 ```rust
 pub struct ScanDirs {
-    // ... existing 8 fields ...
+    // ... existing 7 fields (project_root, rooms, dialogs, items, art, audio, scripts) ...
     pub plugins: PathBuf,
     pub locales: PathBuf,
 }
