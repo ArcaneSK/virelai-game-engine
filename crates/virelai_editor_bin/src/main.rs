@@ -315,6 +315,51 @@ impl ApplicationHandler for EditorApp {
                     window.request_redraw();
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                let target = if self.editor_state.current_folder.exists()
+                    && self.editor_state.editor_mode == EditorMode::Project
+                {
+                    Some(self.editor_state.current_folder.clone())
+                } else {
+                    auto_detect_drop_folder(&path, &self.editor_state)
+                };
+
+                if let Some(target_dir) = target {
+                    let filename = path.file_name().unwrap_or_default();
+                    let dest = target_dir.join(filename);
+                    match std::fs::copy(&path, &dest) {
+                        Ok(_) => {
+                            log::info!("Imported: {} -> {}", path.display(), dest.display());
+                            // Rescan asset catalog.
+                            if let Some(ctx) = &self.editor_state.project_context {
+                                let scan_dirs = virelai_asset::catalog::ScanDirs {
+                                    project_root: ctx.root().to_path_buf(),
+                                    rooms: ctx.rooms_dir(),
+                                    dialogs: ctx.dialogs_dir(),
+                                    items: ctx.items_dir(),
+                                    art: ctx.art_dir(),
+                                    audio: ctx.audio_dir(),
+                                    scripts: ctx.scripts_dir(),
+                                    plugins: ctx.plugins_dir(),
+                                    locales: ctx.locales_dir(),
+                                };
+                                let catalog =
+                                    virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+                                self.editor_state.asset_entries =
+                                    catalog.all_entries().to_vec();
+                            }
+                            // Rebuild folder cache.
+                            virelai_editor::panels::asset_browser::rebuild_folder_cache(
+                                &mut self.editor_state,
+                            );
+                        }
+                        Err(e) => log::warn!("Failed to import {}: {e}", path.display()),
+                    }
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             _ => {}
         }
     }
@@ -769,6 +814,46 @@ fn spawn_play(state: &EditorState) {
         Ok(_) => log::info!("Launched game process"),
         Err(e) => log::error!("Failed to launch game: {e}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// OS file drop auto-detect
+// ---------------------------------------------------------------------------
+
+/// Map a file extension to the appropriate project subdirectory for auto-import.
+fn auto_detect_drop_folder(
+    path: &std::path::Path,
+    state: &EditorState,
+) -> Option<std::path::PathBuf> {
+    let project_root = state.project_path.as_ref()?;
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+
+    let sub = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => Some("art"),
+        "ogg" | "wav" | "mp3" | "flac" => Some("audio"),
+        "ron" => Some("data/rooms"),
+        "py" => Some("scripts"),
+        _ => {
+            log::warn!(
+                "Rejected drop of {}: unsupported extension .{}",
+                path.display(),
+                ext
+            );
+            None
+        }
+    };
+
+    sub.map(|s| {
+        let dir = project_root.join(s);
+        if !dir.exists() {
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        dir
+    })
 }
 
 // ---------------------------------------------------------------------------
