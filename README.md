@@ -28,13 +28,16 @@ cargo run -p virelai_editor_bin
 # Validate a project
 cargo run -- check --project test_project/project.toml
 
+# Validate locale translation coverage
+cargo run -- check --project test_project/project.toml --locale fr
+
 # Run all tests
 cargo test --workspace
 ```
 
 ## Architecture
 
-Virelai is organized as a Cargo workspace with 15 crates:
+Virelai is organized as a Cargo workspace with 16 crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -46,11 +49,12 @@ Virelai is organized as a Cargo workspace with 15 crates:
 | `virelai_audio` | Music playback via kira |
 | `virelai_dialog` | Dialog trees (TOML), choice branching, AI profiles |
 | `virelai_inventory` | Item definitions (TOML), registry, combinations, use-on |
-| `virelai_project` | Project config (project.toml), player settings, save/load |
-| `virelai_asset` | Asset catalog, file watcher, hot reload, validation |
+| `virelai_project` | Project config (project.toml), player settings, save/load, string tables |
+| `virelai_asset` | Asset catalog, file watcher, hot reload, validation, .vpak archives |
 | `virelai_ai` | AI dialog generation via HTTP API (OpenAI-compatible) |
 | `virelai_debug` | Debug overlay, console with 16 commands, perf stats |
 | `virelai_script` | Python scripting via PyO3 (event handlers, engine API, hot reload) |
+| `virelai_plugin` | Plugin discovery, manifest parsing, dependency resolution, registry |
 | `virelai_editor` | Scene editor logic (state, undo/redo, panels, I/O) |
 | `virelai_editor_bin` | Standalone editor application (egui + wgpu) |
 
@@ -62,6 +66,15 @@ virelai run [--project <path>] [--release]
 
 # Validate project references
 virelai check [--project <path>]
+
+# Validate locale translation coverage
+virelai check --locale fr [--project <path>]
+
+# Build a distributable package
+virelai build --target windows [--project <path>] [--release]
+
+# Pack a .vpak archive
+virelai pack [--project <path>]
 
 # Open the scene editor (separate binary)
 cargo run -p virelai_editor_bin
@@ -93,8 +106,19 @@ my-game/
     example.py              # Python scripts (auto-loaded)
   art/                      # Textures (.png)
   audio/                    # Music/SFX (.ogg)
+  locales/                  # String tables for localization
+    en.toml                 # Default locale (English)
+    fr.toml                 # French translation
+  plugins/                  # Optional plugin packages
+    my_plugin/
+      plugin.toml           # Plugin manifest
+      scripts/              # Plugin Python scripts
+      data/                 # Plugin rooms, dialogs, items
+      assets/               # Plugin art and audio
   saves/                    # Save files (auto-created)
     settings.toml           # Player settings (auto-created)
+  build/                    # Output directory (virelai build)
+    windows/
 ```
 
 ### project.toml
@@ -436,6 +460,167 @@ OK
 OK
 ```
 
+## Plugin System
+
+Plugins are self-contained packages that extend the game with additional scripts, data, and assets. Drop a plugin folder into the project's `plugins/` directory and it is loaded automatically at startup.
+
+### Plugin Directory Structure
+
+```
+plugins/
+  my_plugin/
+    plugin.toml         # Required manifest
+    scripts/            # Python scripts (merged into script runtime)
+    data/
+      rooms/            # Additional rooms
+      dialogs/          # Additional dialog trees
+      items/            # Additional item definitions
+    assets/             # Textures and audio
+```
+
+### Plugin Manifest (plugin.toml)
+
+```toml
+[plugin]
+name = "my_plugin"
+version = "1.0.0"
+description = "Adds a hidden dungeon area"
+engine_version = "0.1.x"   # "x" means any patch version
+
+[provides]
+scripts = ["scripts/dungeon.py"]
+```
+
+### How Plugins Work
+
+- **Scripts** from plugins are merged into the script runtime alongside project scripts.
+- **Data** (rooms, dialogs, items) is merged into the asset catalog and available by ID.
+- **Assets** (textures, audio) are merged into the asset catalog.
+- Plugins are loaded after the project's own assets, so projects can override plugin data by using the same ID.
+- The engine fires `PluginLoaded` / `PluginError` events for each plugin.
+
+### Dependency Resolution
+
+Plugins can declare dependencies on other plugins. The registry performs topological ordering so dependencies are loaded first. Circular dependencies are reported as errors at startup.
+
+---
+
+## Build & Distribution
+
+Use the CLI to create distributable builds and packed archives.
+
+### Building for a Target
+
+```bash
+virelai build --target windows [--project <path>] [--release]
+```
+
+Output is placed in `build/windows/` under the project root. The build step:
+1. Copies the engine binary.
+2. Packs all project assets into `game.vpak` (zstd-compressed archive).
+3. Writes a manifest listing all included assets.
+
+Currently supported targets: `windows`. Additional targets (Linux, macOS) are planned.
+
+### Packing a .vpak Archive
+
+```bash
+virelai pack [--project <path>]
+```
+
+Creates a `.vpak` file containing all project assets. The format:
+- **Manifest** -- a JSON index of every entry (name, offset, size, compression flag).
+- **Entries** -- file data concatenated after the manifest, each optionally compressed with zstd.
+- **Extension** -- `.vpak` (Virelai Package).
+
+The engine checks for `game.vpak` next to its binary at startup. If found, it reads assets from the archive instead of the filesystem, enabling single-file distribution.
+
+---
+
+## Localization
+
+Virelai supports multiple languages through string tables and opt-in dialog text keys.
+
+### String Tables
+
+Store translations in `locales/<locale>.toml`. Nested TOML tables are flattened to dotted keys:
+
+```toml
+# locales/en.toml  (default locale)
+[dialog.innkeeper]
+greeting = "Welcome to the tavern, stranger!"
+farewell = "Safe travels!"
+
+[ui]
+inventory = "Inventory"
+save = "Save"
+```
+
+```toml
+# locales/fr.toml
+[dialog.innkeeper]
+greeting = "Bienvenue à la taverne, étranger !"
+farewell = "Bon voyage !"
+
+[ui]
+inventory = "Inventaire"
+save = "Sauvegarder"
+```
+
+Configure supported locales in `project.toml`:
+
+```toml
+[localization]
+default_locale = "en"
+supported_locales = ["en", "fr", "de"]
+```
+
+### Using Text Keys in Dialogs
+
+Add a `text_key` to dialog nodes to use the string table instead of inline text:
+
+```toml
+[[nodes]]
+id = "greeting"
+type = "say"
+text_key = "dialog.innkeeper.greeting"
+text = "Welcome to the tavern, stranger!"   # fallback if key not found
+next = "greeting_choices"
+```
+
+The engine looks up `text_key` in the active string table first. If not found, it falls back to the inline `text` field.
+
+### Language Selection
+
+The active language is stored in `saves/settings.toml`. In the options menu (Escape key), a **Language** row appears in the Display tab whenever more than one locale is configured. Click it to cycle through available languages.
+
+### Validating Translations
+
+```bash
+virelai check --locale fr [--project <path>]
+```
+
+Example output:
+```
+Locale check: fr vs en (default)
+Keys in en: 12
+Keys in fr: 10
+
+Missing in fr (2):
+  dialog.innkeeper.ship_talk
+  ui.settings
+
+Orphaned in fr (0):
+  (none)
+
+Coverage: 83.3% (10/12)
+Result: 2 missing translations
+```
+
+Exits with code 1 if any translations are missing, suitable for CI.
+
+---
+
 ## Hot Reload
 
 While the game is running, editing and saving data files triggers automatic reload:
@@ -479,9 +664,10 @@ cargo clippy --workspace -- -D warnings
 | Windowing | winit |
 | Audio | kira |
 | Editor UI | egui |
-| Serialization | RON (rooms), TOML (dialogs, items, config) |
+| Serialization | RON (rooms), TOML (dialogs, items, config, locales, plugins) |
 | AI | reqwest (HTTP client for OpenAI-compatible APIs) |
 | Scripting | PyO3 (CPython FFI) |
 | CLI | clap |
 | File watching | notify |
 | Save compression | zstd |
+| Distribution | .vpak (zstd-compressed asset archives) |
