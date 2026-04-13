@@ -455,15 +455,16 @@ mod tests {
 
 `add(name, path)`:
 1. Remove any existing entry with the same `path`.
-2. Create an ISO 8601 timestamp for `last_opened`. Use a simple `chrono`-free approach: construct from `std::time::SystemTime` — or simply use a fixed format string. The simplest approach: use `format!("{}", humantime::format_rfc3339(std::time::SystemTime::now()))` if humantime is available, or manually format. **Simpler:** since we only need sorting and display, use epoch seconds as a string, or just store the current time as `SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().to_string()`. The spec shows ISO 8601 format like `"2026-04-13T14:30:00Z"` — use a simple manual UTC format from `SystemTime`.
-
-    **Recommended approach (no new deps):** Store epoch seconds as the `last_opened` string. The welcome screen can format relative time from this. Alternatively, format a basic ISO timestamp manually:
+2. Store the current time as epoch seconds (no new dependency needed). The welcome screen formats this as relative time ("3 days ago") using simple division:
     ```rust
     use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let timestamp = format!("{secs}");
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let timestamp = secs.to_string();
     ```
-    The welcome screen converts this to "3 days ago" etc.
+    **Note:** We store epoch seconds as a string in `last_opened`. On display, compute relative time: `(now_secs - stored_secs) / 86400` gives days ago. This avoids adding `chrono` or `humantime` as a dependency. ISO 8601 formatting is not needed since users only see relative time in the UI.
 
 3. Insert the new `RecentProject` at index 0.
 4. Truncate to `MAX_RECENT`.
@@ -612,6 +613,16 @@ Add the following fields to the `EditorState` struct:
     // Welcome screen input
     pub new_project_name: String,
     pub new_project_path: String,
+
+    // File picker flag (rfd is blocking — must run outside egui rendering)
+    pub show_file_picker: bool,
+    pub pending_open_project: Option<PathBuf>,
+
+    // Unsaved changes guard for close/switch
+    pub pending_action: Option<PendingAction>,
+
+    // Cached folder tree (rebuilt on project load, folder ops, rescan)
+    pub cached_folder_tree: Vec<FolderNode>,
 ```
 
 - [ ] **Step 4: Update Default impl**
@@ -626,7 +637,14 @@ Add defaults for the new fields in the `Default` impl:
     folder_tree_expanded: HashSet::new(),
     drag_payload: None,
     new_project_name: String::new(),
-    new_project_path: String::new(),
+    new_project_path: std::env::current_dir()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string(),
+    show_file_picker: false,
+    pending_open_project: None,
+    pending_action: None,
+    cached_folder_tree: Vec::new(),
 ```
 
 - [ ] **Step 5: Verify cargo check**
@@ -807,13 +825,11 @@ match state.editor_mode {
                 // Load project, transition to Project mode
             }
             WelcomeAction::BrowseForProject => {
-                // Call rfd::FileDialog
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Project", &["toml"])
-                    .pick_file()
-                {
-                    // Load project at path
-                }
+                // Set a flag — do NOT call rfd here inside egui rendering.
+                // rfd::FileDialog::pick_file() is blocking and freezes the
+                // event loop. Instead, set a flag and handle it AFTER
+                // egui_ctx.run() returns in the main event loop.
+                state.show_file_picker = true;
             }
             WelcomeAction::None => {}
         }
@@ -823,6 +839,24 @@ match state.editor_mode {
     }
 }
 ```
+
+**Important: rfd file picker must run outside egui rendering.** After `egui_ctx.run()` returns in the main event loop, check the flag and call `pick_file()` there:
+
+```rust
+// In the event loop, AFTER egui rendering completes:
+if state.show_file_picker {
+    state.show_file_picker = false;
+    if let Some(path) = rfd::FileDialog::new()
+        .add_filter("TOML", &["toml"])
+        .pick_file()
+    {
+        state.pending_open_project = Some(path);
+    }
+}
+// Next frame, check pending_open_project and call load_project_into_state.
+```
+
+Add `show_file_picker: bool` and `pending_open_project: Option<PathBuf>` fields to `EditorState` (in Task 5). Default both to `false` / `None`.
 
 The project-loading logic (shared between welcome screen actions and CLI arg) should be extracted into a helper function:
 ```rust
@@ -839,6 +873,7 @@ fn load_project_into_state(state: &mut EditorState, toml_path: &Path) -> Result<
 
     // Scan asset catalog
     let scan_dirs = virelai_asset::catalog::ScanDirs {
+        project_root: ctx.root().to_path_buf(),
         rooms: ctx.rooms_dir(),
         dialogs: ctx.dialogs_dir(),
         items: ctx.items_dir(),
@@ -848,7 +883,8 @@ fn load_project_into_state(state: &mut EditorState, toml_path: &Path) -> Result<
         plugins: ctx.plugins_dir(),
         locales: ctx.locales_dir(),
     };
-    state.asset_entries = virelai_asset::catalog::scan_assets(&scan_dirs);
+    let catalog = virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+    state.asset_entries = catalog.all_entries().to_vec();
     state.project_context = Some(ctx);
     Ok(())
 }
@@ -932,8 +968,21 @@ On "Close Project" click:
 2. Clear editor state: reset `current_room`, `selected_entity`, `undo_history`, `asset_entries`, `project_context`, `project_path`, `rooms_dir`, `current_folder`.
 3. Set `editor_mode = EditorMode::Welcome`.
 
+**Important: check for unsaved changes before closing.** If `state.dirty` is true, do NOT close immediately. Instead, set `state.show_unsaved_dialog = true` and `state.pending_action = PendingAction::CloseProject`. The actual close only runs after the user confirms (Save then close, or Discard). Add a `PendingAction` enum:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    CloseProject,
+    SwitchProject { /* index or path */ },
+}
+```
+
+Add `pending_action: Option<PendingAction>` to `EditorState`. The unsaved-changes dialog's "Discard" / "Save" callbacks check `pending_action` and dispatch accordingly.
+
 ```rust
 fn close_project(state: &mut EditorState) {
+    // Guard: caller must have already handled the dirty check
     state.current_room = None;
     state.current_room_path = None;
     state.dirty = false;
@@ -988,40 +1037,59 @@ use std::path::{Path, PathBuf};
 
 - [ ] **Step 2: Implement folder tree helper**
 
-Create a function to recursively render the folder tree:
+**Important: cache the folder tree to avoid reading the filesystem every frame.** Add a `cached_folder_tree: Vec<FolderNode>` field to `EditorState`:
 
 ```rust
-/// Render a folder tree starting from `root_dir`.
+/// Cached folder tree node for the asset browser.
+#[derive(Debug, Clone)]
+pub struct FolderNode {
+    pub path: PathBuf,
+    pub name: String,
+    pub children: Vec<FolderNode>,
+}
+```
+
+Rebuild the cache only when: (a) a project is loaded, (b) a folder operation occurs (create/rename/delete), (c) asset catalog is rescanned. Add a helper `rebuild_folder_cache(root: &Path) -> Vec<FolderNode>` that walks the directory tree once. The `show_folder_tree` function below reads from `&[FolderNode]`, **not** from the filesystem.
+
+Create a function to recursively render the folder tree from the cache:
+
+```rust
+/// Render a folder tree from the cached FolderNode tree.
 /// `selected` is the currently viewed folder. `expanded` tracks open nodes.
 fn show_folder_tree(
     ui: &mut egui::Ui,
-    dir: &Path,
+    node: &FolderNode,
     label: &str,
     selected: &mut PathBuf,
     expanded: &mut HashSet<PathBuf>,
 ) {
+    let dir = &node.path;
     let is_expanded = expanded.contains(dir);
-    let is_selected = *selected == dir;
+    let is_selected = *selected == *dir;
+
+    // Draw a highlight rect behind the header if this folder is selected
+    // (CollapsingHeader::selected() does not exist in egui 0.34)
+    if is_selected {
+        let rect = ui.cursor();
+        let highlight_rect = egui::Rect::from_min_size(
+            rect.min,
+            egui::vec2(ui.available_width(), 18.0),
+        );
+        ui.painter().rect_filled(
+            highlight_rect,
+            2.0,
+            ui.visuals().selection.bg_fill,
+        );
+    }
 
     let header = egui::CollapsingHeader::new(label)
         .default_open(is_expanded)
-        .selected(is_selected)
         .show(ui, |ui| {
-            // List subdirectories
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                let mut subdirs: Vec<PathBuf> = entries
-                    .filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect();
-                subdirs.sort();
-                for subdir in subdirs {
-                    let name = subdir.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    show_folder_tree(ui, &subdir, &name, selected, expanded);
-                }
+            // Render children from the cached FolderNode tree.
+            // Do NOT call std::fs::read_dir here — that would hit the
+            // filesystem every frame. Use cached_folder_tree instead.
+            for child in &node.children {
+                show_folder_tree(ui, child, &child.name, selected, expanded);
             }
         });
 
@@ -1120,7 +1188,11 @@ fn show_file_grid(
                 .map(|s| file_path.to_string_lossy().contains(s))
                 .unwrap_or(false);
 
-            let response = ui.selectable_label(is_selected, &label);
+            // Use Label with click_and_drag sense so drag_started() fires
+            // (selectable_label does not support drag detection)
+            let response = ui.add(
+                egui::Label::new(&label).sense(egui::Sense::click_and_drag()),
+            );
 
             if response.clicked() {
                 // Set selected asset to relative path
@@ -1350,6 +1422,7 @@ Create a helper function that rescans the asset catalog from the current project
 fn rescan_assets(state: &mut EditorState) {
     if let Some(ref ctx) = state.project_context {
         let scan_dirs = virelai_asset::catalog::ScanDirs {
+            project_root: ctx.root().to_path_buf(),
             rooms: ctx.rooms_dir(),
             dialogs: ctx.dialogs_dir(),
             items: ctx.items_dir(),
@@ -1359,12 +1432,13 @@ fn rescan_assets(state: &mut EditorState) {
             plugins: ctx.plugins_dir(),
             locales: ctx.locales_dir(),
         };
-        state.asset_entries = virelai_asset::catalog::scan_assets(&scan_dirs);
+        let catalog = virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+        state.asset_entries = catalog.all_entries().to_vec();
     }
 }
 ```
 
-Call `rescan_assets(&mut self.editor_state)` after successful file copy.
+Call `rescan_assets(&mut self.editor_state)` after successful file copy. Also rebuild the folder tree cache: `state.cached_folder_tree = rebuild_folder_cache(&root);`
 
 - [ ] **Step 3: Verify cargo check**
 
