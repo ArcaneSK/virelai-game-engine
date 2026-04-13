@@ -91,6 +91,12 @@ A `scaffold_project(name: &str, parent_dir: &Path) -> Result<PathBuf, String>` f
 
 After scaffolding, the project is added to the recent projects list.
 
+**Note:** The starter project.toml intentionally omits sections like `[audio]`, `[paths]`, `[menu_theme]`, `[ai]`, `[plugins]`, `[build]`, `[custom_settings]`. These all have `#[serde(default)]` on `ProjectConfig`, so the config is valid — omitted sections use engine defaults. This keeps the starter file minimal and approachable.
+
+**Project name validation:** Names must be valid directory names. Reject names containing `/ \ : * ? " < > |` or names that are empty/whitespace-only. Names with spaces are allowed (the directory and TOML value both handle them).
+
+**`virelai new` is a clap subcommand** added to the existing `Commands` enum in `src/main.rs`, consistent with `Run`, `Editor`, `Check`, `Build`, `Pack`.
+
 ---
 
 ## 2. Welcome Screen
@@ -127,8 +133,11 @@ egui `CentralPanel` with no side panels (scene tree, inspector hidden):
 - Right-click → "Remove from list"
 
 **Bottom — "Open Other..." button:**
-- Text input field for project.toml path
-- On confirm → load project, transition to `Project` mode
+- Uses the `rfd` (Rust File Dialog) crate to show a native OS file picker filtered to `*.toml`
+- If `rfd` is unavailable or fails, falls back to a text input field
+- On selection → load project, transition to `Project` mode
+
+New dependency: `rfd = "0.15"` added to `virelai_editor_bin` (not workspace-wide).
 
 ### Transition to Project Mode
 
@@ -219,8 +228,13 @@ winit provides `WindowEvent::DroppedFile(PathBuf)` when a file is dragged from t
 
 On drop:
 1. Determine target folder:
-   - If asset browser is visible and a folder is selected → copy into that folder
-   - Otherwise → auto-detect by extension: `.png` → `art/`, `.ogg` → `audio/`, `.ron` → `data/rooms/`, `.toml` → context-dependent
+   - If asset browser is visible and a folder is selected → always copy into that folder (user chose the destination)
+   - If asset browser not visible or no folder selected → auto-detect by extension:
+     - `.png`, `.jpg`, `.webp` → `art/`
+     - `.ogg`, `.wav`, `.mp3` → `audio/`
+     - `.ron` → `data/rooms/`
+     - `.py` → `scripts/`
+     - `.toml` or unknown → rejected with log warning: "Drop into a specific folder to import this file"
 2. Copy the file to the target folder (don't move — leave original intact)
 3. Rescan the asset catalog
 4. Show the new file in the browser
@@ -234,11 +248,13 @@ Drag an asset from the browser to an inspector field:
 - Inspector fields that accept the asset type highlight on hover
 - On drop: set the field value to the asset's relative path (e.g., `"art/characters/guard.png"`)
 
+**Type matching logic:** Each inspector field declares an accepted `AssetType`. The dragged file's extension is mapped to an `AssetType` (`.png` → Texture, `.toml` in dialogs/ → Dialog, `.toml` in items/ → Item, `.py` → Script). On hover, the field highlights only if the dragged asset's type matches the field's accepted type. If no match, the field does not highlight and drop does nothing.
+
 Compatible fields:
-- Layer `image` field ← Texture assets
-- Hotspot `dialog_ref` field ← Dialog assets
-- Hotspot `pickup_item` field ← Item assets
-- Hotspot `script_hooks` field ← Script assets
+- Layer `image` field ← Texture (`.png`)
+- Hotspot `dialog_ref` field ← Dialog (`.toml` in dialogs/)
+- Hotspot `pickup_item` field ← Item (`.toml` in items/)
+- Hotspot `script_hooks` field ← Script (`.py`)
 
 ### EditorState Additions
 
@@ -280,7 +296,7 @@ drag_payload: Option<String>,               // relative path of asset being drag
 
 ### Editor CLI Arg Parsing
 
-The editor binary needs `--project` arg support. Add minimal parsing via `std::env::args()` or a small `clap` usage in the editor binary.
+The main binary's `Commands::Editor { project }` already accepts `--project`. Currently it just prints a message directing users to `cargo run -p virelai_editor_bin`. Phase 10 changes this: the main binary should pass the `--project` value as a command-line argument when spawning or directing to the editor binary. The editor binary itself parses `--project` from `std::env::args()` (simple manual parsing — no need for clap in the editor binary since it only has one optional flag).
 
 ### EditorState Additions
 
@@ -337,6 +353,7 @@ src/
 | Recent projects file corrupt | Log warning, start with empty list |
 | Recent project path doesn't exist | Show grayed "(missing)" in list, not clickable |
 | Open project.toml invalid | Show error dialog in editor, stay on welcome screen |
+| Start room not found in catalog | Open editor with empty viewport, show warning: "Start room '<id>' not found. Create it or change start_room in project.toml." |
 | OS file drop unsupported extension | Log warning: "Unknown file type: .xyz — skipped" |
 | OS file drop copy fails | Show error in editor status bar |
 | Internal drag to incompatible field | No highlight, drop does nothing |
