@@ -371,6 +371,8 @@ git commit -m "feat: add RoomEntered/RoomExited events, dispatch_iter, dispatch_
 
 **This is a breaking change.** Every call site for `scan()` and `rescan()` must be updated.
 
+**NOTE:** `virelai_editor_bin/src/main.rs` does NOT use `AssetCatalog` directly (confirmed by source inspection). The editor loads asset data through `EditorState` fields populated at startup, so no update is needed there. The only call sites requiring changes are the two in `src/main.rs` (run_game scan and virelai check scan).
+
 - [ ] **Step 1: Add Script to AssetType**
 
 In `crates/virelai_asset/src/catalog.rs`, add `Script` to the `AssetType` enum:
@@ -546,7 +548,11 @@ In `crates/virelai_scene/src/hotspot.rs`, add to the `Hotspot` struct:
 pub script_hooks: Option<String>,
 ```
 
-Update any code that constructs `Hotspot` from `HotspotDef` to pass through the `script_hooks` field. Search for `Hotspot {` construction sites in `src/main.rs` or wherever rooms are loaded.
+Update any code that constructs `Hotspot` from `HotspotDef` to pass through the `script_hooks` field. The construction site is in `src/main.rs`, in the `map(|hd| Hotspot { ... })` block where `HotspotDef` values are mapped into runtime `Hotspot` structs. Add this line alongside the other field mappings:
+
+```rust
+script_hooks: hd.script_hooks.clone(),
+```
 
 - [ ] **Step 3: Add scripts path to PathsConfig**
 
@@ -1177,6 +1183,10 @@ pub trait ScriptRuntime: Send {
     /// Used by the debug console `py` command.
     fn evaluate(&mut self, code: &str) -> Result<String, String>;
 
+    /// Execute Python code AND drain the action buffer, returning any queued actions.
+    /// Used by the debug console `py exec` command so that mutations are applied.
+    fn execute(&mut self, code: &str) -> Result<Vec<ScriptAction>, String>;
+
     /// List all registered handlers as (event_name, script_path) pairs.
     fn registered_handlers(&self) -> Vec<(String, String)>;
 }
@@ -1252,8 +1262,12 @@ pub fn event_to_data(event: &EngineEvent) -> Option<(String, EventData)> {
                 .with_string("path", path)
                 .with_string("asset_type", &format!("{:?}", asset_type)),
         )),
-        // Shutdown, Custom, AI events not exposed to scripts
-        _ => None,
+        // Events not exposed to scripts — listed explicitly so the compiler
+        // warns when new EngineEvent variants are added.
+        EngineEvent::AIGenerationStarted { .. } => None,
+        EngineEvent::AIGenerationFailed { .. } => None,
+        EngineEvent::Shutdown => None,
+        EngineEvent::Custom { .. } => None,
     }
 }
 ```
@@ -1325,13 +1339,76 @@ Key implementation details the implementer must handle:
 
 5. **evaluate:** `Python::with_gil(|py| py.eval(code, None, None))` — return string repr of result.
 
-6. **Action buffer pattern:** A thread-local `RefCell<Vec<ScriptAction>>` that Python API methods push to. Example:
+6. **Thread-local action buffer and snapshot pattern:** Two thread-locals provide the bridge between the PyO3 API structs and the runtime. The `ACTION_BUFFER` collects write actions; the `SNAPSHOT` provides read-only engine state.
+
    ```rust
+   use pyo3::prelude::*;
+   use crate::actions::ScriptAction;
+   use crate::api::EngineContextSnapshot;
+   use std::cell::RefCell;
+   use std::collections::HashMap;
+
    thread_local! {
-       static ACTION_BUFFER: RefCell<Vec<ScriptAction>> = RefCell::new(Vec::new());
+       pub(crate) static ACTION_BUFFER: RefCell<Vec<ScriptAction>> = RefCell::new(Vec::new());
+       pub(crate) static SNAPSHOT: RefCell<Option<EngineContextSnapshot>> = RefCell::new(None);
    }
    ```
-   The `ctx.flags.set()` Python method calls into Rust via `#[pyfunction]` which pushes to this buffer.
+
+   **Complete FlagsAPI example** showing the full PyO3 pattern (all other API structs follow this same pattern -- read from SNAPSHOT, write to ACTION_BUFFER):
+
+   ```rust
+   #[pyclass]
+   pub struct FlagsAPI;
+
+   #[pymethods]
+   impl FlagsAPI {
+       fn get(&self, name: &str) -> bool {
+           SNAPSHOT.with(|s| {
+               s.borrow().as_ref()
+                   .and_then(|snap| snap.flags.get(name).copied())
+                   .unwrap_or(false)
+           })
+       }
+
+       fn set(&self, name: &str, value: bool) {
+           ACTION_BUFFER.with(|buf| {
+               buf.borrow_mut().push(ScriptAction::SetFlag {
+                   key: name.to_string(),
+                   value,
+               });
+           });
+       }
+
+       fn all(&self) -> HashMap<String, bool> {
+           SNAPSHOT.with(|s| {
+               s.borrow().as_ref()
+                   .map(|snap| snap.flags.clone())
+                   .unwrap_or_default()
+           })
+       }
+   }
+   ```
+
+   **NOTE:** All other API structs (InventoryAPI, DialogAPI, SceneAPI, CameraAPI, AudioAPI, AnimationAPI, PlayerAPI, DrawAPI) follow this identical pattern: reads go through `SNAPSHOT`, writes push to `ACTION_BUFFER`.
+
+   **dispatch_event** sets the snapshot before calling handlers and clears it after:
+
+   ```rust
+   fn dispatch_event(&mut self, event_name: &str, event_data: &EventData) -> Vec<ScriptAction> {
+       // Set snapshot for API access
+       SNAPSHOT.with(|s| *s.borrow_mut() = Some(self.current_snapshot.clone()));
+       // Clear action buffer
+       ACTION_BUFFER.with(|b| b.borrow_mut().clear());
+
+       // Call Python handlers...
+
+       // Collect actions
+       let actions = ACTION_BUFFER.with(|b| b.borrow_mut().drain(..).collect());
+       // Clear snapshot
+       SNAPSHOT.with(|s| *s.borrow_mut() = None);
+       actions
+   }
+   ```
 
 7. **Error handling:** All Python calls wrapped in `Python::with_gil`. Catch `PyErr` at every boundary, convert to `Result<_, String>`. Never let a Python exception propagate past the FFI.
 
@@ -1936,12 +2013,39 @@ if let Some(ref ctx) = project_ctx {
 
 Pass `script_runtime` and an empty `Vec::<ScriptDrawCommand>::new()` into the game state struct.
 
-- [ ] **Step 4: Refactor event dispatch to interleave Python handlers**
+- [ ] **Step 4: Implement build_engine_snapshot()**
+
+Add a method to the game state struct that captures the current engine state into an `EngineContextSnapshot`. This is called before dispatching events so Python handlers have access to up-to-date state:
+
+```rust
+fn build_engine_snapshot(&self) -> EngineContextSnapshot {
+    EngineContextSnapshot {
+        flags: self.flags.all_flags().clone(),
+        inventory_items: self.inventory.items().to_vec(),
+        current_room_id: self.scene_manager.current_room_id()
+            .unwrap_or("").to_string(),
+        hotspot_names: self.hotspot_map.keys().cloned().collect(),
+        player_position: (self.player_pos.x, self.player_pos.y),
+        camera_position: (self.camera.position().x, self.camera.position().y),
+        animation_state: self.anim_state_machine.current_state().to_string(),
+        dialog_active: self.dialog_state.is_some(),
+    }
+}
+```
+
+**NOTE:** The exact field names and accessor methods must match the actual game state struct. The implementer should check existing field names (e.g., `self.flags` vs `self.flag_store`) and adjust accordingly.
+
+- [ ] **Step 5: Refactor event dispatch to interleave Python handlers**
 
 Find the `self.event_bus.dispatch()` call (around line 2732). Replace it with:
 
 ```rust
 // -- Dispatch events with Python interleaving --
+// Build snapshot BEFORE dispatching so Python handlers see current state
+if let Some(ref mut runtime) = self.script_runtime {
+    runtime.set_snapshot(self.build_engine_snapshot());
+}
+
 let events = self.event_bus.dispatch_iter();
 for event in &events {
     // Run engine handlers (System, Plugin priority)
@@ -1959,7 +2063,9 @@ for event in &events {
 }
 ```
 
-- [ ] **Step 5: Implement apply_script_action method**
+**NOTE:** The `set_snapshot()` call stores the snapshot in the runtime's `current_snapshot` field. The `dispatch_event()` implementation (see Task 10) copies it into the thread-local `SNAPSHOT` before calling Python handlers. This keeps the snapshot consistent for the entire dispatch cycle.
+
+- [ ] **Step 6: Implement apply_script_action method**
 
 Add a method to the game state struct:
 
@@ -2032,7 +2138,7 @@ fn apply_script_action(&mut self, action: ScriptAction) {
 
 **Important:** The exact field names (`self.flag_store`, `self.inventory`, etc.) must match the actual game state struct. The implementer should check the existing field names and adjust. The `StartDialog` and `WalkPlayerTo` actions need to hook into existing methods — use `log::info!` as placeholder if the exact method isn't clear.
 
-- [ ] **Step 6: Render script draw commands**
+- [ ] **Step 7: Render script draw commands**
 
 In the render section of the game loop (where draw commands are submitted to the renderer), add after game object rendering but before UI rendering:
 
@@ -2062,7 +2168,7 @@ for cmd in &self.script_draw_commands {
 }
 ```
 
-- [ ] **Step 7: Wire hot reload for .py files**
+- [ ] **Step 8: Wire hot reload for .py files**
 
 Find where the `FileWatcher` processes changed files (there should be an existing block that handles `.ron`, `.toml`, etc. changes). Add handling for `.py` files:
 
@@ -2091,7 +2197,7 @@ if path_str.ends_with(".py") {
 }
 ```
 
-- [ ] **Step 8: Emit RoomEntered/RoomExited during transitions**
+- [ ] **Step 9: Emit RoomEntered/RoomExited during transitions**
 
 Find the room transition method (likely `transition_to_room()` or similar). Add event emissions:
 
@@ -2103,7 +2209,7 @@ self.event_bus.emit(EngineEvent::RoomExited { room_id: current_room_id.clone() }
 self.event_bus.emit(EngineEvent::RoomEntered { room_id: new_room_id.clone() });
 ```
 
-- [ ] **Step 9: Wire py console command to runtime**
+- [ ] **Step 10: Wire py console command to runtime**
 
 Replace the placeholder `ConsoleAction::PyEval` and `ConsoleAction::PyExec` handlers from Task 12 with actual runtime calls:
 
@@ -2120,8 +2226,14 @@ ConsoleAction::PyEval { code } => {
 }
 ConsoleAction::PyExec { code } => {
     if let Some(ref mut runtime) = self.script_runtime {
-        match runtime.evaluate(&code) {
-            Ok(_) => self.debug_console.push_output("OK"),
+        match runtime.execute(&code) {
+            Ok(actions) => {
+                let count = actions.len();
+                for action in actions {
+                    self.apply_script_action(action);
+                }
+                self.debug_console.push_output(&format!("OK ({} actions applied)", count));
+            }
             Err(e) => self.debug_console.push_output(&format!("Error: {}", e)),
         }
     } else {
@@ -2130,7 +2242,7 @@ ConsoleAction::PyExec { code } => {
 }
 ```
 
-- [ ] **Step 10: Verify and commit**
+- [ ] **Step 11: Verify and commit**
 
 Run: `cargo check --workspace`
 
