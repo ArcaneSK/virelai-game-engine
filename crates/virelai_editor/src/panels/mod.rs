@@ -6,4 +6,5 @@ pub mod console_tab;
 pub mod dialog_graph;
 pub mod inspector;
 pub mod scene_tree;
+pub mod scripts_tab;
 pub mod toolbar;

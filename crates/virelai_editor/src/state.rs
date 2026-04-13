@@ -41,6 +41,7 @@ pub enum BottomTab {
     AssetBrowser,
     AnimationPreview,
     DialogGraph,
+    Scripts,
 }
 
 /// Central editor state. All mutable editor data lives here.

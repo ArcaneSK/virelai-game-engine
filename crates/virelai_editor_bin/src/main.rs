@@ -423,6 +423,11 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                     BottomTab::DialogGraph,
                     "Dialog Graph",
                 );
+                ui.selectable_value(
+                    &mut editor_state.active_tab,
+                    BottomTab::Scripts,
+                    "Scripts",
+                );
             });
             ui.separator();
             match editor_state.active_tab {
@@ -437,6 +442,9 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                 }
                 BottomTab::DialogGraph => {
                     virelai_editor::panels::dialog_graph::show_dialog_graph(ui, editor_state);
+                }
+                BottomTab::Scripts => {
+                    virelai_editor::panels::scripts_tab::show_scripts_tab(ui, editor_state);
                 }
             }
             // Fill remaining space so the panel doesn't collapse when content is short

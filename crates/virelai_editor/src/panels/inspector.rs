@@ -54,6 +54,7 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
     let mut cur_walk_to = h.walk_to;
     let mut cur_dialog_ref = h.dialog_ref.clone().unwrap_or_default();
     let mut cur_pickup_item = h.pickup_item.clone().unwrap_or_default();
+    let mut cur_script_hooks = h.script_hooks.clone().unwrap_or_default();
     let mut cur_visible_when = h.visible_when.join(", ");
     let mut cur_interactable_when = h.interactable_when.join(", ");
     let old_actions = h.actions.clone();
@@ -168,6 +169,23 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
             };
             if old_opt != new_opt {
                 commit_optional_string_field(state, &id, "pickup_item", &old_opt, &new_opt);
+            }
+        }
+    });
+
+    // Script hooks.
+    ui.horizontal(|ui| {
+        ui.label("Script hooks:");
+        let old = cur_script_hooks.clone();
+        if ui.text_edit_singleline(&mut cur_script_hooks).lost_focus() {
+            let old_opt = if old.is_empty() { None } else { Some(old) };
+            let new_opt = if cur_script_hooks.is_empty() {
+                None
+            } else {
+                Some(cur_script_hooks.clone())
+            };
+            if old_opt != new_opt {
+                commit_optional_string_field(state, &id, "script_hooks", &old_opt, &new_opt);
             }
         }
     });
