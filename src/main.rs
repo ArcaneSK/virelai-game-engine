@@ -3782,13 +3782,90 @@ fn run_check(project_path: Option<String>, locale: Option<String>) {
         }
     }
 
-    if let Some(ref lc) = locale {
-        println!("Locale filter: {lc}");
+    // ── Locale validation ─────────────────────────────────────────────────────
+    let mut missing_translations = 0usize;
+    if let Some(ref target_locale) = locale {
+        let locales_dir = ctx.locales_dir();
+        if !locales_dir.is_dir() {
+            eprintln!("Error: locales directory not found at {}", locales_dir.display());
+            std::process::exit(1);
+        }
+
+        let default_locale = ctx.localization_config().default_locale.clone();
+
+        // Load default locale table
+        let default_table = match StringTable::load(&locales_dir, &default_locale) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: failed to load default locale '{default_locale}': {e}");
+                std::process::exit(1);
+            }
+        };
+
+        // Load target locale table
+        let target_table = match StringTable::load(&locales_dir, target_locale) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: failed to load locale '{target_locale}': {e}");
+                std::process::exit(1);
+            }
+        };
+
+        println!("\nLocale check: {target_locale} vs {default_locale} (default)");
+        println!("Keys in {default_locale}: {}", default_table.len());
+        println!("Keys in {target_locale}: {}", target_table.len());
+
+        // Find missing keys (in default but not in target)
+        let mut missing: Vec<&str> = default_table
+            .keys()
+            .filter(|k| target_table.get(k).is_none())
+            .collect();
+        missing.sort_unstable();
+
+        // Find orphaned keys (in target but not in default)
+        let mut orphaned: Vec<&str> = target_table
+            .keys()
+            .filter(|k| default_table.get(k).is_none())
+            .collect();
+        orphaned.sort_unstable();
+
+        println!("\nMissing in {target_locale} ({}):", missing.len());
+        if missing.is_empty() {
+            println!("  (none)");
+        } else {
+            for key in &missing {
+                println!("  {key}");
+            }
+        }
+
+        println!("\nOrphaned in {target_locale} ({}):", orphaned.len());
+        if orphaned.is_empty() {
+            println!("  (none)");
+        } else {
+            for key in &orphaned {
+                println!("  {key}");
+            }
+        }
+
+        let total = default_table.len();
+        let covered = total.saturating_sub(missing.len());
+        let pct = if total == 0 {
+            100.0f64
+        } else {
+            covered as f64 / total as f64 * 100.0
+        };
+        println!("\nCoverage: {:.1}% ({}/{})", pct, covered, total);
+        missing_translations = missing.len();
+        if missing_translations > 0 {
+            println!("Result: {missing_translations} missing translations");
+        } else {
+            println!("Result: all translations present");
+        }
     }
 
     println!("\nResult: {} errors, {} warnings", error_count, warning_count);
 
-    if error_count > 0 {
+    if error_count > 0 || missing_translations > 0 {
         std::process::exit(1);
     }
 }
