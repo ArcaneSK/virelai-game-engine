@@ -723,6 +723,7 @@ fn load_project_into_state(state: &mut EditorState, project_toml_path: &std::pat
             state.dirty = false;
             state.selected_entity = None;
             state.undo_history = virelai_editor::undo::UndoHistory::new();
+            virelai_editor::panels::asset_browser::rebuild_folder_cache(state);
             log::info!("Loaded project from {}", project_toml_path.display());
         }
         Err(e) => {

@@ -9,6 +9,14 @@ use virelai_scene::room::RoomDef;
 
 use crate::undo::UndoHistory;
 
+/// Cached folder tree node for the asset browser.
+#[derive(Debug, Clone)]
+pub struct FolderNode {
+    pub name: String,
+    pub path: PathBuf,
+    pub children: Vec<FolderNode>,
+}
+
 /// Identifies which entity is selected in the scene tree or viewport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedEntity {
@@ -136,6 +144,7 @@ pub struct EditorState {
     // Asset browser folder navigation
     pub current_folder: std::path::PathBuf,
     pub folder_tree_expanded: std::collections::HashSet<std::path::PathBuf>,
+    pub cached_folder_tree: Option<FolderNode>,
     pub drag_payload: Option<String>,
 
     // Welcome screen
@@ -205,6 +214,7 @@ impl Default for EditorState {
             recent_projects: virelai_project::recent_projects::RecentProjectsList::default(),
             current_folder: std::path::PathBuf::new(),
             folder_tree_expanded: std::collections::HashSet::new(),
+            cached_folder_tree: None,
             drag_payload: None,
             new_project_name: String::new(),
             new_project_path: std::env::current_dir()
