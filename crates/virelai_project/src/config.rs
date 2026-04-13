@@ -20,6 +20,10 @@ pub struct ProjectConfig {
     pub build: BuildConfig,
     #[serde(default)]
     pub ai: AIConfig,
+    #[serde(default)]
+    pub localization: LocalizationConfig,
+    #[serde(default)]
+    pub plugins: PluginsConfig,
 }
 
 /// Game identity metadata.
@@ -88,6 +92,10 @@ pub struct PathsConfig {
     pub saves: String,
     #[serde(default = "default_scripts_path")]
     pub scripts: String,
+    #[serde(default = "default_plugins_path")]
+    pub plugins: String,
+    #[serde(default = "default_locales_path")]
+    pub locales: String,
 }
 
 fn default_rooms_path() -> String { "data/rooms".to_string() }
@@ -97,6 +105,8 @@ fn default_art_path() -> String { "art".to_string() }
 fn default_audio_path() -> String { "audio".to_string() }
 fn default_saves_path() -> String { "saves".to_string() }
 fn default_scripts_path() -> String { "scripts".to_string() }
+fn default_plugins_path() -> String { "plugins".to_string() }
+fn default_locales_path() -> String { "locales".to_string() }
 
 impl Default for PathsConfig {
     fn default() -> Self {
@@ -108,6 +118,8 @@ impl Default for PathsConfig {
             audio: default_audio_path(),
             saves: default_saves_path(),
             scripts: default_scripts_path(),
+            plugins: default_plugins_path(),
+            locales: default_locales_path(),
         }
     }
 }
@@ -215,6 +227,47 @@ impl Default for AIConfig {
             api_key_env: default_ai_key_env(),
             timeout_secs: default_ai_timeout(),
             max_tokens: default_ai_max_tokens(),
+        }
+    }
+}
+
+/// Localization configuration -- which locales the project supports.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalizationConfig {
+    #[serde(default = "default_locale")]
+    pub default_locale: String,
+    #[serde(default = "default_supported_locales")]
+    pub supported_locales: Vec<String>,
+}
+
+fn default_locale() -> String { "en".to_string() }
+fn default_supported_locales() -> Vec<String> { vec!["en".to_string()] }
+
+impl Default for LocalizationConfig {
+    fn default() -> Self {
+        Self {
+            default_locale: default_locale(),
+            supported_locales: default_supported_locales(),
+        }
+    }
+}
+
+/// Plugin system configuration.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PluginsConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub strict_versions: bool,
+}
+
+fn default_true() -> bool { true }
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strict_versions: false,
         }
     }
 }
