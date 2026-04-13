@@ -1093,6 +1093,7 @@ fn handle_rect_placement(
                             pickup_item: None,
                             visible_when: Vec::new(),
                             interactable_when: Vec::new(),
+                            script_hooks: None,
                         };
                         let index = room.hotspots.len();
                         let cmd = EditCommand::AddHotspot {

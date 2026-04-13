@@ -11,6 +11,7 @@ pub struct Hotspot {
     pub pickup_item: Option<String>,
     pub visible_when: Vec<String>,
     pub interactable_when: Vec<String>,
+    pub script_hooks: Option<String>,
 }
 
 pub struct HotspotMap {

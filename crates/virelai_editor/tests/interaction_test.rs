@@ -22,6 +22,7 @@ fn test_room() -> RoomDef {
             pickup_item: None,
             visible_when: vec![],
             interactable_when: vec![],
+            script_hooks: None,
         }],
         exits: vec![ExitDef {
             id: "door".into(),

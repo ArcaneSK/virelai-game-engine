@@ -73,6 +73,10 @@ impl ProjectContext {
         self.root.join(&self.config.paths.audio)
     }
 
+    pub fn scripts_dir(&self) -> PathBuf {
+        self.root.join(&self.config.paths.scripts)
+    }
+
     pub fn start_room(&self) -> &str {
         &self.config.project.start_room
     }

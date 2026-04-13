@@ -35,6 +35,7 @@ fn test_room() -> RoomDef {
             pickup_item: None,
             visible_when: vec![],
             interactable_when: vec![],
+            script_hooks: None,
         }],
         exits: vec![ExitDef {
             id: "door".into(),
@@ -128,6 +129,7 @@ fn add_delete_hotspot_round_trip() {
         pickup_item: None,
         visible_when: vec![],
         interactable_when: vec![],
+        script_hooks: None,
     };
 
     let cmd = EditCommand::AddHotspot {
