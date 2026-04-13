@@ -54,6 +54,10 @@ pub enum EngineEvent {
     RoomEntered { room_id: String },
     /// A room was exited (fired before transition begins).
     RoomExited { room_id: String },
+    /// A plugin was successfully loaded.
+    PluginLoaded { name: String, version: String },
+    /// A plugin failed to load.
+    PluginError { name: String, reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
