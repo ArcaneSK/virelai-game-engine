@@ -13,6 +13,8 @@ pub fn show_asset_browser(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.selectable_value(&mut state.asset_browser_filter, AssetType::Item, "Item");
         ui.selectable_value(&mut state.asset_browser_filter, AssetType::Texture, "Texture");
         ui.selectable_value(&mut state.asset_browser_filter, AssetType::Audio, "Audio");
+        ui.selectable_value(&mut state.asset_browser_filter, AssetType::Plugin, "Plugin");
+        ui.selectable_value(&mut state.asset_browser_filter, AssetType::LocaleTable, "Locale");
     });
 
     ui.separator();
