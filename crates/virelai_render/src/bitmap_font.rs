@@ -201,6 +201,7 @@ impl BitmapFont {
 
     /// Queue draw commands for each character glyph. The `color` parameter is reserved
     /// for future tinting support — currently all glyphs render as white.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &self,
         renderer: &mut Renderer,
@@ -209,6 +210,7 @@ impl BitmapFont {
         _color: Color,
         scale: f32,
         depth: f32,
+        scroll_factor: f32,
     ) {
         let char_w = self.glyph_width as f32 * scale;
         let char_h = self.glyph_height as f32 * scale;
@@ -246,7 +248,7 @@ impl BitmapFont {
                 position: Vector2::new(cursor_x, cursor_y),
                 size: Vector2::new(char_w, char_h),
                 depth,
-                scroll_factor: 0.0, // UI elements don't scroll
+                scroll_factor,
             });
 
             cursor_x += char_w;
@@ -337,6 +339,7 @@ impl TextBox {
             self.text_color,
             self.font_scale,
             depth + 1.0,
+            0.0,
         );
     }
 

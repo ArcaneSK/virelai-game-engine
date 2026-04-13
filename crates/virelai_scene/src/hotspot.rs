@@ -37,4 +37,9 @@ impl HotspotMap {
     pub fn by_id(&self, id: &str) -> Option<&Hotspot> {
         self.hotspots.iter().find(|hs| hs.id == id)
     }
+
+    /// Iterate over all hotspots.
+    pub fn iter(&self) -> std::slice::Iter<'_, Hotspot> {
+        self.hotspots.iter()
+    }
 }
