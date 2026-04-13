@@ -37,14 +37,16 @@ crates/
       io_test.rs             # Room serialization round-trip tests
       state_test.rs          # EditorState defaults and mode switching
       interaction_test.rs    # Coordinate conversion and hit testing
+  virelai_editor_bin/
+    Cargo.toml               # Separate package with egui-wgpu, egui-winit, wgpu, winit deps
+    src/
+      main.rs                # Editor binary entry point
   virelai_scene/src/
     room.rs                  # Add Serialize derive to all room types
   virelai_render/src/
     renderer.rs              # Add device() and queue() pub accessors
 src/
-  bin/
-    editor.rs                # Editor binary entry point
-  main.rs                    # Add "editor" CLI subcommand
+  main.rs                    # Add "editor" CLI subcommand (prints instructions)
 ```
 
 ---
@@ -56,7 +58,7 @@ src/
 - Create: `crates/virelai_editor/Cargo.toml`
 - Create: `crates/virelai_editor/src/lib.rs`
 - Create: stub modules for `state.rs`, `undo.rs`, `viewport.rs`, `io.rs`, `interaction.rs`, `panels/mod.rs` and sub-panels
-- Create: `src/bin/editor.rs` (minimal stub)
+- Create: `crates/virelai_editor_bin/Cargo.toml` + `src/main.rs` (editor binary package)
 
 - [ ] **Step 1: Add egui ecosystem to workspace dependencies**
 
@@ -70,17 +72,14 @@ egui-winit = "0.31"
 
 **IMPORTANT:** Check `cargo search egui` at implementation time and use the latest stable version. The egui-wgpu and egui-winit versions MUST match the egui version exactly. The spec says 0.31 but this may have changed.
 
-Also add `winit` and `wgpu` to workspace dependencies (currently only in per-crate Cargo.tomls):
-```toml
-winit = "0.30"
-wgpu = "23"
-```
+Do **NOT** add `wgpu` and `winit` to `[workspace.dependencies]`. They are already used by `virelai_render` and the root binary respectively, but as per-crate dependencies, not workspace-wide. The editor binary package will add them directly to its own `Cargo.toml` to avoid polluting the main game binary.
 
-- [ ] **Step 2: Add virelai_editor to workspace members**
+- [ ] **Step 2: Add virelai_editor and virelai_editor_bin to workspace members**
 
 In root `Cargo.toml`, add to `[workspace]` members array:
 ```toml
 "crates/virelai_editor",
+"crates/virelai_editor_bin",
 ```
 
 - [ ] **Step 3: Create virelai_editor crate**
@@ -140,24 +139,46 @@ pub mod dialog_graph;
 
 Create empty stubs for each panel sub-module.
 
-- [ ] **Step 5: Create editor binary stub**
+- [ ] **Step 5: Create editor binary package**
 
-Create `src/bin/editor.rs`:
+The editor is a **separate workspace package** (`crates/virelai_editor_bin/`) rather than a `src/bin/editor.rs` target. This avoids polluting the main game binary's dependency tree with egui, egui-wgpu, and egui-winit. The root `[dependencies]` are shared by all `[[bin]]` targets in the root package, so a separate package is necessary.
+
+Create `crates/virelai_editor_bin/Cargo.toml`:
+```toml
+[package]
+name = "virelai_editor_bin"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "virelai-editor"
+path = "src/main.rs"
+
+[dependencies]
+virelai_editor = { workspace = true }
+virelai_core = { workspace = true }
+virelai_scene = { workspace = true }
+virelai_render = { workspace = true }
+virelai_project = { workspace = true }
+virelai_asset = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
+wgpu = "23"
+winit = "0.30"
+clap = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+```
+
+Create `crates/virelai_editor_bin/src/main.rs`:
 ```rust
 fn main() {
     println!("Virelai Scene Editor -- not yet implemented");
 }
 ```
 
-Add to root `Cargo.toml` `[dependencies]` section:
-```toml
-virelai_editor = { workspace = true }
-egui-wgpu = { workspace = true }
-egui-winit = { workspace = true }
-wgpu = { workspace = true }
-```
-
-The binary target is auto-discovered from `src/bin/editor.rs`.
+Run with: `cargo run -p virelai_editor_bin` (or `cargo run --bin virelai-editor`).
 
 - [ ] **Step 6: Verify `cargo check --workspace` passes**
 
@@ -290,13 +311,13 @@ In the command dispatch section of `main()`, add the handler:
 ```rust
 Some(Commands::Editor { project }) => {
     println!("Scene Editor is a separate binary.");
-    println!("Run: cargo run --bin editor -- {}", 
+    println!("Run: cargo run -p virelai_editor_bin -- {}", 
         project.as_deref().map(|p| format!("--project {p}")).unwrap_or_default());
     return;
 }
 ```
 
-Note: The editor is a separate binary (`src/bin/editor.rs`) because it has its own winit event loop and wgpu setup. It does NOT use the game's `App` struct.
+Note: The editor is a separate workspace package (`crates/virelai_editor_bin/`) because it has its own winit event loop, wgpu setup, and egui dependencies that should not pollute the game binary. It does NOT use the game's `App` struct.
 
 - [ ] **Step 3: `cargo check`**
 
@@ -360,7 +381,7 @@ use crate::undo::UndoHistory;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedEntity {
-    Layer(String),      // layer image path (unique within room)
+    Layer(usize),       // positional index (layers lack unique IDs; image paths may be shared)
     Hotspot(String),    // hotspot.id
     WalkArea(String),   // walk_area.id
     Exit(String),       // exit.id
@@ -429,6 +450,10 @@ pub struct EditorState {
     pub anim_current_frame: usize,
     pub anim_elapsed: f32,
 
+    // Console
+    pub console_input: String,
+    pub console_output: Vec<String>,
+
     // Dialog graph
     pub dialog_graph_path: Option<String>,
     pub dialog_graph_offset: Vector2,
@@ -466,6 +491,8 @@ impl Default for EditorState {
             anim_playing: false,
             anim_current_frame: 0,
             anim_elapsed: 0.0,
+            console_input: String::new(),
+            console_output: Vec::new(),
             dialog_graph_path: None,
             dialog_graph_offset: Vector2::ZERO,
             dialog_graph_zoom: 1.0,
@@ -506,7 +533,7 @@ fn apply_move_entity() {
         old_pos: (10.0, 20.0),
         new_pos: (50.0, 60.0),
     };
-    history.apply(cmd, &mut room);
+    UndoHistory::apply(&mut history, cmd, &mut room);
     assert_eq!(room.hotspots[0].region.0, 50.0);
     assert_eq!(room.hotspots[0].region.1, 60.0);
 }
@@ -516,8 +543,8 @@ fn undo_move_entity() {
     let mut room = test_room();
     let mut history = UndoHistory::new();
     let cmd = EditCommand::MoveEntity { /* ... */ };
-    history.apply(cmd, &mut room);
-    history.undo(&mut room);
+    UndoHistory::apply(&mut history, cmd, &mut room);
+    UndoHistory::undo(&mut history, &mut room);
     assert_eq!(room.hotspots[0].region.0, 10.0); // restored
 }
 ```
@@ -588,25 +615,37 @@ impl UndoHistory {
     pub fn can_redo(&self) -> bool { !self.redo_stack.is_empty() }
 
     /// Apply a command: execute forward on room, push to undo stack, clear redo stack.
-    pub fn apply(&mut self, cmd: EditCommand, room: &mut RoomDef) {
+    /// NOTE: This is an associated function (not `&mut self`) to avoid conflicting borrows
+    /// when `UndoHistory` and `RoomDef` are both fields of `EditorState`. The caller
+    /// destructures the state into separate field borrows:
+    ///   `if let Some(room) = &mut state.current_room { UndoHistory::apply(&mut state.undo_history, cmd, room); }`
+    pub fn apply(history: &mut UndoHistory, cmd: EditCommand, room: &mut RoomDef) {
         apply_command(&cmd, room);
-        self.undo_stack.push(cmd);
-        self.redo_stack.clear();
+        history.undo_stack.push(cmd);
+        history.redo_stack.clear();
     }
 
     /// Undo last command: pop from undo, reverse on room, push to redo.
-    pub fn undo(&mut self, room: &mut RoomDef) {
-        if let Some(cmd) = self.undo_stack.pop() {
+    /// Associated function -- see `apply()` note on borrow splitting.
+    pub fn undo(history: &mut UndoHistory, room: &mut RoomDef) -> bool {
+        if let Some(cmd) = history.undo_stack.pop() {
             reverse_command(&cmd, room);
-            self.redo_stack.push(cmd);
+            history.redo_stack.push(cmd);
+            true
+        } else {
+            false
         }
     }
 
     /// Redo last undone command: pop from redo, apply forward, push to undo.
-    pub fn redo(&mut self, room: &mut RoomDef) {
-        if let Some(cmd) = self.redo_stack.pop() {
+    /// Associated function -- see `apply()` note on borrow splitting.
+    pub fn redo(history: &mut UndoHistory, room: &mut RoomDef) -> bool {
+        if let Some(cmd) = history.redo_stack.pop() {
             apply_command(&cmd, room);
-            self.undo_stack.push(cmd);
+            history.undo_stack.push(cmd);
+            true
+        } else {
+            false
         }
     }
 }
@@ -962,7 +1001,7 @@ pub fn entity_at_point(room: &RoomDef, world_pos: (f32, f32)) -> Option<crate::s
 ### Task 10: Editor Application Shell
 
 **Files:**
-- Modify: `src/bin/editor.rs`
+- Modify: `crates/virelai_editor_bin/src/main.rs`
 
 This is a larger task. The editor binary sets up its own winit window, wgpu instance, and egui context. It does NOT use the game's `App` struct.
 
@@ -1049,7 +1088,7 @@ fn main() {
 
 - [ ] **Step 5: Compile-check and manual test**
 
-Run `cargo run --bin editor` and verify a window opens with the egui context rendering (even if panels are empty). The window title should be "Virelai Scene Editor".
+Run `cargo run -p virelai_editor_bin` and verify a window opens with the egui context rendering (even if panels are empty). The window title should be "Virelai Scene Editor".
 
 ---
 
@@ -1057,7 +1096,7 @@ Run `cargo run --bin editor` and verify a window opens with the egui context ren
 
 **Files:**
 - Modify: `crates/virelai_editor/src/viewport.rs`
-- Modify: `src/bin/editor.rs`
+- Modify: `crates/virelai_editor_bin/src/main.rs`
 
 - [ ] **Step 1: Create offscreen wgpu render target**
 
@@ -1129,7 +1168,7 @@ When `state.grid_visible` is true, draw grid lines via egui `Painter` on top of 
 
 **Files:**
 - Modify: `crates/virelai_editor/src/viewport.rs` or a new `overlays.rs`
-- Modify: `src/bin/editor.rs` (call overlay drawing in redraw)
+- Modify: `crates/virelai_editor_bin/src/main.rs` (call overlay drawing in redraw)
 
 The editor overlays are drawn via egui's `Painter` API on top of the viewport image, NOT via the wgpu renderer. This keeps overlays crisp at all zoom levels and avoids needing to manage debug textures.
 
@@ -1219,9 +1258,9 @@ pub fn show_scene_tree(ui: &mut egui::Ui, state: &mut EditorState) {
             .default_open(true)
             .show(ui, |ui| {
                 for (i, layer) in room.layers.iter().enumerate() {
-                    let selected = state.selected_entity == Some(SelectedEntity::Layer(layer.image.clone()));
-                    if ui.selectable_label(selected, &layer.image).clicked() {
-                        state.selected_entity = Some(SelectedEntity::Layer(layer.image.clone()));
+                    let selected = state.selected_entity == Some(SelectedEntity::Layer(i));
+                    if ui.selectable_label(selected, format!("[{}] {}", i, &layer.image)).clicked() {
+                        state.selected_entity = Some(SelectedEntity::Layer(i));
                     }
                 }
             });
@@ -1272,13 +1311,13 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut EditorState) {
         return;
     };
 
-    let Some(room) = &mut state.current_room else { return; };
+    let Some(_room) = &state.current_room else { return; };
 
     match selected {
         SelectedEntity::Hotspot(id) => show_hotspot_inspector(ui, state, id),
         SelectedEntity::WalkArea(id) => show_walkarea_inspector(ui, state, id),
         SelectedEntity::Exit(id) => show_exit_inspector(ui, state, id),
-        SelectedEntity::Layer(image) => show_layer_inspector(ui, state, image),
+        SelectedEntity::Layer(idx) => show_layer_inspector(ui, state, *idx),
         SelectedEntity::Walkbehind(image) => show_walkbehind_inspector(ui, state, image),
     }
 }
@@ -1288,28 +1327,35 @@ pub fn show_inspector(ui: &mut egui::Ui, state: &mut EditorState) {
 
 Show editable fields for: id, name, region (x/y/w/h), walk_to (optional x/y), actions (key-value editor), dialog_ref, pickup_item, visible_when (tag list), interactable_when (tag list).
 
-**Pattern for undoable changes:** When a text field loses focus (or on Enter), compare old and new value. If different, create a `ModifyStringField` EditCommand and push through `state.undo_history.apply()`.
+**Pattern for undoable changes:** When a text field loses focus (or on Enter), compare old and new value. If different, create a `ModifyStringField` EditCommand and push through `UndoHistory::apply(&mut state.undo_history, cmd, room)` using borrow-splitting (borrow `state.current_room` and `state.undo_history` as separate fields).
 
 ```rust
 fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: &str) {
-    let room = state.current_room.as_mut().unwrap();
-    let Some(hotspot) = room.hotspots.iter().find(|h| h.id == *id) else { return; };
+    // Read current values from the room (immutable borrow)
+    let (current_name,) = {
+        let room = state.current_room.as_ref().unwrap();
+        let Some(hotspot) = room.hotspots.iter().find(|h| h.id == *id) else { return; };
+        (hotspot.name.clone(),)
+    };
 
     ui.heading("Hotspot");
     ui.separator();
 
     // Name field (undoable)
-    let mut name = hotspot.name.clone();
+    let mut name = current_name.clone();
     ui.horizontal(|ui| {
         ui.label("Name:");
-        if ui.text_edit_singleline(&mut name).lost_focus() && name != hotspot.name {
+        if ui.text_edit_singleline(&mut name).lost_focus() && name != current_name {
             let cmd = EditCommand::ModifyStringField {
                 entity: SelectedEntity::Hotspot(id.to_string()),
                 field: "name",
-                old_value: hotspot.name.clone(),
+                old_value: current_name.clone(),
                 new_value: name,
             };
-            state.undo_history.apply(cmd, room);
+            // Borrow-split: current_room and undo_history are separate fields
+            if let Some(room) = &mut state.current_room {
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+            }
             state.dirty = true;
         }
     });
@@ -1353,7 +1399,7 @@ Fields: image, position (x/y), baseline_y (slider).
 
 **Files:**
 - Modify: `crates/virelai_editor/src/interaction.rs`
-- Modify: `src/bin/editor.rs` (wire up input handling)
+- Modify: `crates/virelai_editor_bin/src/main.rs` (wire up input handling)
 
 - [ ] **Step 1: Select mode -- click to select**
 
@@ -1448,10 +1494,10 @@ pub fn show_console_tab(ui: &mut egui::Ui, state: &mut EditorState) {
         }
     });
     // Input line
-    let mut input = String::new();
-    let response = ui.text_edit_singleline(&mut input);
+    let response = ui.text_edit_singleline(&mut state.console_input);
     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        // Parse and execute command
+        // Parse and execute command, push result to state.console_output
+        state.console_input.clear();
     }
 }
 ```
@@ -1548,7 +1594,7 @@ Uses `virelai_dialog::dialog::{DialogFile, NodeType}` for parsing. Node box colo
 ### Task 17: Menu Bar & Play Button
 
 **Files:**
-- Modify: `src/bin/editor.rs`
+- Modify: `crates/virelai_editor_bin/src/main.rs`
 - Modify: `crates/virelai_editor/src/panels/toolbar.rs`
 
 - [ ] **Step 1: Add menu bar**
@@ -1579,14 +1625,14 @@ egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
             let can_redo = state.undo_history.can_redo();
             if ui.add_enabled(can_undo, egui::Button::new("Undo (Ctrl+Z)")).clicked() {
                 if let Some(room) = &mut state.current_room {
-                    state.undo_history.undo(room);
+                    UndoHistory::undo(&mut state.undo_history, room);
                     state.dirty = true;
                 }
                 ui.close_menu();
             }
             if ui.add_enabled(can_redo, egui::Button::new("Redo (Ctrl+Y)")).clicked() {
                 if let Some(room) = &mut state.current_room {
-                    state.undo_history.redo(room);
+                    UndoHistory::redo(&mut state.undo_history, room);
                     state.dirty = true;
                 }
                 ui.close_menu();
@@ -1661,7 +1707,7 @@ Fix all clippy warnings.
 
 Verify each of the following works:
 
-- `cargo run --bin editor` opens the editor window
+- `cargo run -p virelai_editor_bin` opens the editor window
 - Scene tree shows room contents after loading a room
 - Click entity in tree -> highlights in viewport + populates inspector
 - Edit hotspot name in inspector -> tree updates
