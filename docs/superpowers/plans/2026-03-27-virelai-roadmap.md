@@ -55,3 +55,14 @@ Each phase produces working, testable software. Phases are sequential — each b
 **Milestone:** Per-character voice profiles with unique voices. TTS integration for AI-generated dialog nodes (API-based: ElevenLabs, OpenAI TTS, or similar). Pre-recorded voice playback with text-audio sync. Lip-sync support (Rhubarb format). Voice selection configurable per character in dialog TOML files. Embedded TTS engine support for offline play.
 **Depends on:** Phase 6, Phase 3 (audio)
 **Design goals:** Fast and reliable voice synthesis. Wide range of distinct voices so every NPC sounds unique. Built-in to the engine, not a plugin — voice is a first-class feature.
+
+## Phase 11: Multi-Project Workflow
+**Crates:** Extensions to `virelai_project`, `virelai_editor`
+**Milestone:** `virelai new <name>` scaffolds a complete game project directory with project.toml, standard folder structure, and starter files. Editor startup screen shows Open Project, Recent Projects, and New Project options. Recent projects list persisted at `~/.virelai/recent_projects.toml`. Each game project is a self-contained directory — no central registry, fully portable.
+**Depends on:** Phase 5, Phase 7b (editor)
+**Details:**
+- `virelai new` creates: project.toml (pre-filled with name and defaults), data/rooms/, dialogs/, data/items/, art/, audio/, saves/
+- Editor without `--project` shows a welcome/startup screen instead of searching for project.toml
+- Recent projects tracked per-user (not per-project) in `~/.virelai/recent_projects.toml`
+- Opening a project adds it to recents; list capped at 20 entries
+- `virelai new` optionally accepts a `--template` flag for starter templates (basic, demo) — templates deferred to a later phase, initially just scaffolds an empty project
