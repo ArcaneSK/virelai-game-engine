@@ -23,11 +23,11 @@ use crate::runtime::{EventData, EventValue, ScriptRuntime};
 
 thread_local! {
     /// Collects write actions pushed by Python API calls.
-    pub(crate) static ACTION_BUFFER: RefCell<Vec<ScriptAction>> = RefCell::new(Vec::new());
+    pub(crate) static ACTION_BUFFER: RefCell<Vec<ScriptAction>> = const { RefCell::new(Vec::new()) };
     /// Read-only engine state snapshot available to Python API calls.
-    pub(crate) static SNAPSHOT: RefCell<Option<EngineContextSnapshot>> = RefCell::new(None);
+    pub(crate) static SNAPSHOT: RefCell<Option<EngineContextSnapshot>> = const { RefCell::new(None) };
     /// Temporary storage for handlers registered during script loading via @on_event.
-    static PENDING_HANDLERS: RefCell<Vec<(String, PyObject)>> = RefCell::new(Vec::new());
+    static PENDING_HANDLERS: RefCell<Vec<(String, PyObject)>> = const { RefCell::new(Vec::new()) };
 }
 
 // ---------------------------------------------------------------------------
