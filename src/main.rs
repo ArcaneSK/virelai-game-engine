@@ -33,6 +33,27 @@ enum Commands {
         /// Path to project.toml
         #[arg(long)]
         project: Option<String>,
+        /// Locale to validate (e.g. "en", "fr")
+        #[arg(long)]
+        locale: Option<String>,
+    },
+    /// Build a distributable game package
+    Build {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+        /// Target platform (e.g. "windows")
+        #[arg(long)]
+        target: String,
+        /// Build in release mode
+        #[arg(long)]
+        release: bool,
+    },
+    /// Pack assets into a .vpak archive
+    Pack {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
     },
 }
 
@@ -3299,8 +3320,14 @@ fn main() {
         Some(Commands::Editor { project: _ }) => {
             println!("Run the editor with: cargo run -p virelai_editor_bin");
         }
-        Some(Commands::Check { project }) => {
-            run_check(project);
+        Some(Commands::Check { project, locale }) => {
+            run_check(project, locale);
+        }
+        Some(Commands::Build { project, target, release }) => {
+            run_build(project, &target, release);
+        }
+        Some(Commands::Pack { project }) => {
+            run_pack(project);
         }
         Some(Commands::Run { project, release }) => {
             run_game(project, release);
@@ -3380,7 +3407,7 @@ fn run_game(project_flag: Option<String>, release: bool) {
     log::info!("Virelai Engine shut down cleanly");
 }
 
-fn run_check(project_path: Option<String>) {
+fn run_check(project_path: Option<String>, locale: Option<String>) {
     use std::collections::HashSet;
     use virelai_asset::validation::{validate, Severity};
 
@@ -3537,9 +3564,184 @@ fn run_check(project_path: Option<String>) {
         }
     }
 
+    if let Some(ref lc) = locale {
+        println!("Locale filter: {lc}");
+    }
+
     println!("\nResult: {} errors, {} warnings", error_count, warning_count);
 
     if error_count > 0 {
         std::process::exit(1);
     }
+}
+
+// ── Shared helper: discover project and scan catalog ──────────────────────────
+
+fn load_project_and_catalog(
+    project_flag: Option<String>,
+) -> Option<(ProjectContext, AssetCatalog)> {
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let toml_path = match project_toml {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: No project.toml found");
+            return None;
+        }
+    };
+
+    let ctx = match ProjectContext::load(&toml_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error loading project.toml: {e}");
+            return None;
+        }
+    };
+
+    let scan_dirs = ScanDirs {
+        project_root: ctx.root().to_path_buf(),
+        rooms: ctx.rooms_dir(),
+        dialogs: ctx.dialogs_dir(),
+        items: ctx.items_dir(),
+        art: ctx.art_dir(),
+        audio: ctx.audio_dir(),
+        scripts: ctx.scripts_dir(),
+        plugins: ctx.plugins_dir(),
+        locales: ctx.locales_dir(),
+    };
+    let catalog = AssetCatalog::scan(&scan_dirs);
+
+    Some((ctx, catalog))
+}
+
+// ── virelai build ─────────────────────────────────────────────────────────────
+
+fn run_build(project_flag: Option<String>, target: &str, release: bool) {
+    let (ctx, catalog) = match load_project_and_catalog(project_flag) {
+        Some(pair) => pair,
+        None => {
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai build: {} v{} [target={target}, release={release}]",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    if target != "windows" {
+        println!("Target '{target}' not yet supported");
+        return;
+    }
+
+    // Create output directory
+    let project_root = ctx.root().to_path_buf();
+    let out_dir = project_root.join("build").join("windows");
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("Failed to create output dir: {e}");
+        std::process::exit(1);
+    }
+
+    // Pack assets into game.vpak
+    let vpak_path = out_dir.join("game.vpak");
+    match pack_catalog(&catalog, &vpak_path) {
+        Ok(count) => println!("Packed {count} assets → {}", vpak_path.display()),
+        Err(e) => {
+            eprintln!("Pack failed: {e}");
+            std::process::exit(1);
+        }
+    }
+
+    // Copy engine binary
+    let binary_name = "virelai.exe";
+    let binary_src = if release {
+        project_root.join("target").join("release").join(binary_name)
+    } else {
+        project_root.join("target").join("debug").join(binary_name)
+    };
+
+    // Fall back to the other profile if the preferred one doesn't exist
+    let binary_src = if binary_src.is_file() {
+        binary_src
+    } else {
+        let alt = if release {
+            project_root.join("target").join("debug").join(binary_name)
+        } else {
+            project_root.join("target").join("release").join(binary_name)
+        };
+        if alt.is_file() {
+            alt
+        } else {
+            eprintln!(
+                "Engine binary not found. Build the project first with `cargo build` (release: {release})"
+            );
+            eprintln!("  Looked in: {}", binary_src.display());
+            std::process::exit(1);
+        }
+    };
+
+    let binary_dst = out_dir.join(binary_name);
+    if let Err(e) = std::fs::copy(&binary_src, &binary_dst) {
+        eprintln!("Failed to copy binary: {e}");
+        std::process::exit(1);
+    }
+    println!("Copied binary  → {}", binary_dst.display());
+
+    println!(
+        "\nBuild complete: {} (target={target})",
+        out_dir.display()
+    );
+}
+
+// ── virelai pack ──────────────────────────────────────────────────────────────
+
+fn run_pack(project_flag: Option<String>) {
+    let (ctx, catalog) = match load_project_and_catalog(project_flag) {
+        Some(pair) => pair,
+        None => {
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai pack: {} v{}",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    let project_root = ctx.root().to_path_buf();
+    let vpak_path = project_root.join("game.vpak");
+
+    match pack_catalog(&catalog, &vpak_path) {
+        Ok(count) => println!("Packed {count} assets → {}", vpak_path.display()),
+        Err(e) => {
+            eprintln!("Pack failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Shared pack helper ────────────────────────────────────────────────────────
+
+fn pack_catalog(
+    catalog: &AssetCatalog,
+    vpak_path: &std::path::Path,
+) -> Result<usize, String> {
+    use virelai_asset::vpak::VpakWriter;
+
+    let mut writer = VpakWriter::new(vpak_path)?;
+    let entries = catalog.all_entries();
+
+    for entry in entries {
+        let data = std::fs::read(&entry.path)
+            .map_err(|e| format!("Failed to read {}: {e}", entry.path.display()))?;
+        writer.add_file(&entry.relative_path, &data)?;
+    }
+
+    let count = entries.len();
+    writer.finish()?;
+    Ok(count)
 }

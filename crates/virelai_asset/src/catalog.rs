@@ -86,6 +86,11 @@ impl AssetCatalog {
         self.entries.len()
     }
 
+    /// Return all entries in the catalog.
+    pub fn all_entries(&self) -> &[AssetEntry] {
+        &self.entries
+    }
+
     /// Walk a directory, adding files matching the extension as the given type.
     fn scan_dir(
         project_root: &Path,
