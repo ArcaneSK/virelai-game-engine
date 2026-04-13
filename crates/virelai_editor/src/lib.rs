@@ -8,3 +8,4 @@ pub mod panels;
 pub mod state;
 pub mod undo;
 pub mod viewport;
+pub mod welcome_screen;

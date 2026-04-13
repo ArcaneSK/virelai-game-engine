@@ -145,6 +145,10 @@ pub struct EditorState {
     // File picker
     pub show_file_picker: bool,
     pub pending_open_project: Option<std::path::PathBuf>,
+
+    // Project menu dialogs
+    pub show_new_project_dialog: bool,
+    pub show_project_settings: bool,
 }
 
 impl Default for EditorState {
@@ -209,6 +213,8 @@ impl Default for EditorState {
                 .to_string(),
             show_file_picker: false,
             pending_open_project: None,
+            show_new_project_dialog: false,
+            show_project_settings: false,
         }
     }
 }

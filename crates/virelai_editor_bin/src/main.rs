@@ -34,10 +34,13 @@ struct EditorApp {
 
 impl EditorApp {
     fn new() -> Self {
+        let mut editor_state = EditorState::default();
+        // Load persisted recent projects list.
+        editor_state.recent_projects = virelai_project::recent_projects::RecentProjectsList::load();
         Self {
             window: None,
             gpu: None,
-            editor_state: EditorState::default(),
+            editor_state,
         }
     }
 
@@ -148,6 +151,22 @@ impl EditorApp {
         let full_output = gpu.egui_ctx.run(raw_input, |ctx| {
             run_editor_ui(ctx, &mut self.editor_state);
         });
+
+        // --- Post-frame: handle blocking file picker and project open ---
+        // The rfd file dialog is blocking so it must run outside egui_ctx.run().
+        if self.editor_state.show_file_picker {
+            self.editor_state.show_file_picker = false;
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("TOML", &["toml"])
+                .pick_file()
+            {
+                self.editor_state.pending_open_project = Some(path);
+            }
+        }
+
+        if let Some(project_path) = self.editor_state.pending_open_project.take() {
+            load_project_into_state(&mut self.editor_state, &project_path);
+        }
 
         // Handle platform output (cursor, clipboard, etc.).
         gpu.egui_state
@@ -304,15 +323,43 @@ impl ApplicationHandler for EditorApp {
 /// Build the editor UI using egui.
 #[allow(deprecated)]
 fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
+    // --- Welcome mode: show welcome screen only ---
+    if editor_state.editor_mode == EditorMode::Welcome {
+        // Minimal menu bar in welcome mode.
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Quit").clicked() {
+                        std::process::exit(0);
+                    }
+                });
+            });
+        });
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            "Virelai Editor".to_string(),
+        ));
+
+        virelai_editor::welcome_screen::show_welcome_screen(ctx, editor_state);
+        return;
+    }
+
+    // --- Project mode below ---
+
     // --- Dirty tracking: update window title (Task 17) ---
     {
+        let project_label = editor_state
+            .project_context
+            .as_ref()
+            .map(|pc| pc.project_name())
+            .unwrap_or("(no project)");
         let room_label = editor_state
             .current_room
             .as_ref()
             .map(|r| r.id.as_str())
             .unwrap_or("(no room)");
         let dirty_marker = if editor_state.dirty { " *" } else { "" };
-        let title = format!("Virelai Editor - {room_label}{dirty_marker}");
+        let title = format!("Virelai Editor - {project_label} - {room_label}{dirty_marker}");
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
@@ -585,6 +632,51 @@ fn delete_selected_entity(state: &mut EditorState) {
 // ---------------------------------------------------------------------------
 // Save/Load helpers (Task 17)
 // ---------------------------------------------------------------------------
+
+/// Load a project from a project.toml path into editor state.
+///
+/// Sets up ProjectContext, scans the asset catalog, populates state fields,
+/// and switches to Project mode.
+fn load_project_into_state(state: &mut EditorState, project_toml_path: &std::path::Path) {
+    match virelai_project::context::ProjectContext::load(project_toml_path) {
+        Ok(ctx) => {
+            let scan_dirs = virelai_asset::catalog::ScanDirs {
+                project_root: ctx.root().to_path_buf(),
+                rooms: ctx.rooms_dir(),
+                dialogs: ctx.dialogs_dir(),
+                items: ctx.items_dir(),
+                art: ctx.art_dir(),
+                audio: ctx.audio_dir(),
+                scripts: ctx.scripts_dir(),
+                plugins: ctx.plugins_dir(),
+                locales: ctx.locales_dir(),
+            };
+            let catalog = virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+            state.asset_entries = catalog.all_entries().to_vec();
+            state.project_path = Some(ctx.root().to_path_buf());
+            state.rooms_dir = Some(ctx.rooms_dir());
+            state.current_folder = ctx.root().to_path_buf();
+
+            // Add to recent projects
+            let name = ctx.project_name().to_string();
+            let path_str = project_toml_path.to_string_lossy().to_string();
+            state.recent_projects.add(&name, &path_str);
+            let _ = state.recent_projects.save();
+
+            state.project_context = Some(ctx);
+            state.editor_mode = EditorMode::Project;
+            state.current_room = None;
+            state.current_room_path = None;
+            state.dirty = false;
+            state.selected_entity = None;
+            state.undo_history = virelai_editor::undo::UndoHistory::new();
+            log::info!("Loaded project from {}", project_toml_path.display());
+        }
+        Err(e) => {
+            log::error!("Failed to load project: {e}");
+        }
+    }
+}
 
 fn save_current_room(state: &mut EditorState) {
     if let (Some(room), Some(path)) = (&state.current_room, &state.current_room_path) {
