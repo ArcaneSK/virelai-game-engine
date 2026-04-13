@@ -391,20 +391,21 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
 
     // --- Project mode below ---
 
-    // --- Dirty tracking: update window title (Task 17) ---
+    // --- Dirty tracking: update window title ---
     {
-        let project_label = editor_state
+        let project_name = editor_state
             .project_context
             .as_ref()
-            .map(|pc| pc.project_name())
-            .unwrap_or("(no project)");
-        let room_label = editor_state
-            .current_room
+            .map(|pc| pc.project_name().to_string())
+            .unwrap_or_else(|| "Untitled".to_string());
+        let room_name = editor_state
+            .current_room_path
             .as_ref()
-            .map(|r| r.id.as_str())
-            .unwrap_or("(no room)");
-        let dirty_marker = if editor_state.dirty { " *" } else { "" };
-        let title = format!("Virelai Editor - {project_label} - {room_label}{dirty_marker}");
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("No room");
+        let dirty = if editor_state.dirty { " *" } else { "" };
+        let title = format!("Virelai Editor \u{2014} {project_name} \u{2014} {room_name}{dirty}");
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
@@ -761,6 +762,10 @@ fn load_project_into_state(state: &mut EditorState, project_toml_path: &std::pat
             state.recent_projects.add(&name, &path_str);
             let _ = state.recent_projects.save();
 
+            // Auto-load the start room.
+            let start_room_name = ctx.start_room().to_string();
+            let rooms_dir = ctx.rooms_dir();
+
             state.project_context = Some(ctx);
             state.editor_mode = EditorMode::Project;
             state.current_room = None;
@@ -770,6 +775,23 @@ fn load_project_into_state(state: &mut EditorState, project_toml_path: &std::pat
             state.undo_history = virelai_editor::undo::UndoHistory::new();
             virelai_editor::panels::asset_browser::rebuild_folder_cache(state);
             log::info!("Loaded project from {}", project_toml_path.display());
+
+            // Try to open the start room automatically.
+            let start_room_path = rooms_dir.join(format!("{start_room_name}.ron"));
+            if start_room_path.exists() {
+                match virelai_editor::io::load_room(&start_room_path) {
+                    Ok(room) => {
+                        state.current_room = Some(room);
+                        state.current_room_path = Some(start_room_path);
+                        log::info!("Auto-opened start room: {start_room_name}");
+                    }
+                    Err(e) => {
+                        log::warn!("Could not auto-open start room '{start_room_name}': {e}");
+                    }
+                }
+            } else {
+                log::info!("Start room '{start_room_name}.ron' not found; skipping auto-open");
+            }
         }
         Err(e) => {
             log::error!("Failed to load project: {e}");
