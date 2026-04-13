@@ -61,6 +61,15 @@ use virelai_scene::path_follower::PathFollower;
 use virelai_scene::polygon::Polygon;
 use virelai_scene::scene_manager::SceneManager;
 use virelai_scene::walkgrid::WalkGrid;
+
+use virelai_debug::overlay::{
+    DebugOverlay, DebugColorTextures,
+    draw_hotspot_overlay, draw_walkgrid_overlay, draw_walkarea_overlay,
+    draw_exit_overlay, draw_player_info, draw_perf_stats,
+};
+use virelai_debug::console::{DebugConsole, draw_console};
+use virelai_debug::commands::{ConsoleAction, ConsoleContext, COMMAND_NAMES, execute_command};
+use virelai_debug::perf::PerfStats;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
@@ -262,6 +271,12 @@ struct App {
     menu_overlay_tex: usize,   // 1x1 texture created from menu_theme.bg_color
     menu_panel_tex: usize,     // 1x1 texture created from menu_theme.panel_color
 
+    // Debug overlay
+    debug_overlay: DebugOverlay,
+    debug_console: DebugConsole,
+    perf_stats: PerfStats,
+    debug_color_textures: Option<DebugColorTextures>,
+
     // Project context (None in fallback mode)
     project_ctx: Option<ProjectContext>,
     catalog: Option<AssetCatalog>,
@@ -402,6 +417,10 @@ impl App {
             options_tab: 0,
             menu_overlay_tex: 0,
             menu_panel_tex: 0,
+            debug_overlay: DebugOverlay::new(),
+            debug_console: DebugConsole::new(),
+            perf_stats: PerfStats::new(),
+            debug_color_textures: None,
             project_ctx,
             catalog,
             resolved_settings,
@@ -591,6 +610,11 @@ impl App {
         // Re-create bitmap font (texture was cleared)
         if let Some(renderer) = &mut self.renderer {
             self.bitmap_font = Some(BitmapFont::new(renderer));
+        }
+
+        // Re-create debug color textures (clear_textures destroyed them)
+        if let Some(renderer) = &mut self.renderer {
+            self.debug_color_textures = Some(DebugColorTextures::new(renderer));
         }
 
         self.setup_room();
@@ -1191,6 +1215,101 @@ impl App {
             }
         }
     }
+
+    /// Build a ConsoleContext snapshot from current game state.
+    fn build_console_context(&self) -> ConsoleContext {
+        let all_flags: Vec<(String, bool)> = self.flags.all_flags()
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+
+        let hotspot_names: Vec<(String, String)> = self.hotspot_map
+            .as_ref()
+            .map(|hm| hm.iter().map(|hs| (hs.id.clone(), hs.name.clone())).collect())
+            .unwrap_or_default();
+
+        ConsoleContext {
+            all_flags,
+            inventory_items: self.inventory.items().to_vec(),
+            room_id: self.scene_manager.current_room_id().unwrap_or("").to_string(),
+            hotspot_names,
+            player_pos: (self.player_pos.x, self.player_pos.y),
+            perf: self.perf_stats,
+            completion_candidates: self.build_completion_candidates(),
+        }
+    }
+
+    /// Build tab completion candidates from all known names.
+    fn build_completion_candidates(&self) -> Vec<String> {
+        let mut candidates: Vec<String> = COMMAND_NAMES.iter().map(|s| s.to_string()).collect();
+        // Add flag names
+        for key in self.flags.all_flags().keys() {
+            candidates.push(key.clone());
+        }
+        // Add inventory item IDs
+        for item_id in self.inventory.items() {
+            candidates.push(item_id.clone());
+        }
+        // Add room IDs
+        for room_id in self.scene_manager.room_ids() {
+            candidates.push(room_id);
+        }
+        candidates
+    }
+
+    /// Apply a ConsoleAction to game state.
+    fn apply_console_action(&mut self, action: ConsoleAction) {
+        match action {
+            ConsoleAction::None => {}
+            ConsoleAction::SetFlag { key, value } => {
+                self.flags.set(&key, value);
+                self.debug_console.push_output(&format!("Set flag '{}' = {}", key, value));
+            }
+            ConsoleAction::AddItem { item_id } => {
+                self.inventory.add(&item_id);
+                self.debug_console.push_output(&format!("Added item '{}'", item_id));
+            }
+            ConsoleAction::RemoveItem { item_id } => {
+                self.inventory.remove(&item_id);
+                self.debug_console.push_output(&format!("Removed item '{}'", item_id));
+            }
+            ConsoleAction::Teleport { x, y } => {
+                self.player_pos = Vector2::new(x, y);
+                self.path_follower = None;
+                self.debug_console.push_output(&format!("Teleported to ({}, {})", x, y));
+            }
+            ConsoleAction::ChangeRoom { room_id } => {
+                if self.scene_manager.has_room(&room_id) {
+                    self.transition_to_room(&room_id, "console");
+                    self.debug_console.push_output(&format!("Changed to room '{}'", room_id));
+                } else {
+                    self.debug_console.push_output(&format!("Room '{}' not found", room_id));
+                }
+            }
+            ConsoleAction::ForceReload => {
+                self.setup_room();
+                self.debug_console.push_output("Assets reloaded");
+            }
+            ConsoleAction::Save { slot } => {
+                self.perform_save(slot);
+                self.debug_console.push_output(&format!("Saved to slot {}", slot));
+            }
+            ConsoleAction::Load { slot } => {
+                self.perform_load(slot);
+                self.debug_console.push_output(&format!("Loaded from slot {}", slot));
+            }
+            ConsoleAction::ToggleOverlay { overlay_type } => {
+                if self.debug_overlay.toggle(&overlay_type) {
+                    self.debug_console.push_output(&format!("Toggled overlay '{}'", overlay_type));
+                } else {
+                    self.debug_console.push_output(&format!(
+                        "Unknown overlay type '{}'. Valid: hotspots, walkgrid, walkareas, exits, perf, player",
+                        overlay_type
+                    ));
+                }
+            }
+        }
+    }
 }
 
 // -- Free-standing draw helpers ----------------------------------------------
@@ -1670,6 +1789,11 @@ impl ApplicationHandler for App {
             self.bitmap_font = Some(BitmapFont::new(renderer));
         }
 
+        // Create debug overlay color textures
+        if let Some(renderer) = &mut self.renderer {
+            self.debug_color_textures = Some(DebugColorTextures::new(renderer));
+        }
+
         // Load assets from project catalog (or fallback to test paths)
         if let Some(ref catalog) = self.catalog {
             // Load rooms from catalog
@@ -1924,6 +2048,13 @@ impl ApplicationHandler for App {
                 let dt = now.duration_since(self.last_time).as_secs_f32().min(0.1);
                 self.last_time = now;
 
+                // Update perf stats (draw_calls from last frame, texture_count current)
+                if let Some(renderer) = &self.renderer {
+                    let draw_calls = renderer.draw_call_count() as u32;
+                    let texture_count = renderer.texture_count() as u32;
+                    self.perf_stats.update(dt, draw_calls, texture_count);
+                }
+
                 // -- Hot reload polling --
                 if let Some(ref mut watcher) = self.watcher {
                     let changes = watcher.poll();
@@ -1980,6 +2111,105 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                // -- Debug overlay / console toggle (Backquote key) --
+                if self.input.is_key_pressed(KeyCode::Backquote) && !self.debug_console.is_open() {
+                    if !self.debug_overlay.enabled {
+                        self.debug_overlay.enabled = true;
+                        log::info!("Debug overlay enabled");
+                    } else {
+                        // Overlay already on -> open console
+                        self.debug_console.set_open(true);
+                        log::info!("Debug console opened");
+                    }
+                }
+
+                // Console captures all keyboard input when open
+                if self.debug_console.is_open() {
+                    // Backquote or Escape closes console
+                    if self.input.is_key_pressed(KeyCode::Backquote) || self.input.is_key_pressed(KeyCode::Escape) {
+                        self.debug_console.set_open(false);
+                        self.debug_overlay.enabled = false;
+                        log::info!("Debug console and overlay closed");
+                    }
+                    // Enter executes command
+                    else if self.input.is_key_pressed(KeyCode::Enter) {
+                        let input = self.debug_console.take_input();
+                        if !input.trim().is_empty() {
+                            self.debug_console.push_output(&format!("> {}", input));
+                            let ctx = self.build_console_context();
+                            let (output, action) = execute_command(&input, &ctx);
+                            if input.trim() == "clear" {
+                                self.debug_console.clear_output();
+                            } else {
+                                self.debug_console.push_output_lines(&output);
+                            }
+                            self.apply_console_action(action);
+                        }
+                    }
+                    // Backspace
+                    else if self.input.is_key_pressed(KeyCode::Backspace) {
+                        self.debug_console.backspace();
+                    }
+                    // History navigation
+                    else if self.input.is_key_pressed(KeyCode::ArrowUp) {
+                        self.debug_console.history_up();
+                    }
+                    else if self.input.is_key_pressed(KeyCode::ArrowDown) {
+                        self.debug_console.history_down();
+                    }
+                    // Tab completion
+                    else if self.input.is_key_pressed(KeyCode::Tab) {
+                        let candidates = self.build_completion_candidates();
+                        self.debug_console.tab_complete(&candidates);
+                    }
+                    // Character input: map held keys to ASCII characters
+                    else {
+                        // Map letter keys (A-Z)
+                        for key in [
+                            KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD,
+                            KeyCode::KeyE, KeyCode::KeyF, KeyCode::KeyG, KeyCode::KeyH,
+                            KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL,
+                            KeyCode::KeyM, KeyCode::KeyN, KeyCode::KeyO, KeyCode::KeyP,
+                            KeyCode::KeyQ, KeyCode::KeyR, KeyCode::KeyS, KeyCode::KeyT,
+                            KeyCode::KeyU, KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX,
+                            KeyCode::KeyY, KeyCode::KeyZ,
+                        ] {
+                            if self.input.is_key_pressed(key) {
+                                if let Some(c) = debug_key_to_char(key) {
+                                    self.debug_console.push_char(c);
+                                }
+                            }
+                        }
+                        // Map digit keys (0-9)
+                        for key in [
+                            KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3,
+                            KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7,
+                            KeyCode::Digit8, KeyCode::Digit9,
+                        ] {
+                            if self.input.is_key_pressed(key) {
+                                if let Some(c) = debug_key_to_char(key) {
+                                    self.debug_console.push_char(c);
+                                }
+                            }
+                        }
+                        // Space
+                        if self.input.is_key_pressed(KeyCode::Space) {
+                            self.debug_console.push_char(' ');
+                        }
+                    }
+
+                    // Update cursor blink
+                    self.debug_console.update_cursor(dt);
+                }
+
+                let screen_mouse = self.input.mouse_position();
+                let cam_pos = self.camera.position();
+                let world_mouse =
+                    Vector2::new(screen_mouse.x + cam_pos.x, screen_mouse.y + cam_pos.y);
+
+                // Skip normal game input when console is open
+                if !self.debug_console.is_open() {
+
                 // -- Escape handling --
                 if self.input.is_key_pressed(KeyCode::Escape) {
                     match self.mode {
@@ -2035,11 +2265,6 @@ impl ApplicationHandler for App {
                         _ => {}
                     }
                 }
-
-                let screen_mouse = self.input.mouse_position();
-                let cam_pos = self.camera.position();
-                let world_mouse =
-                    Vector2::new(screen_mouse.x + cam_pos.x, screen_mouse.y + cam_pos.y);
 
                 // -- Input handling by mode --
                 match self.mode {
@@ -2384,6 +2609,8 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                } // end if !self.debug_console.is_open()
+
                 // -- Path following --
                 let mut moving = false;
                 if let Some(follower) = &mut self.path_follower {
@@ -2615,6 +2842,89 @@ impl ApplicationHandler for App {
                         }
                     }
 
+                    // -- Debug overlay rendering --
+                    if self.debug_overlay.enabled {
+                        if let Some(ref colors) = self.debug_color_textures {
+                            if let Some(font) = &self.bitmap_font {
+                                // Hotspot overlay
+                                if self.debug_overlay.show_hotspots {
+                                    let hotspot_data: Vec<(Rect, String, Option<Vector2>)> = self.hotspot_map
+                                        .as_ref()
+                                        .map(|hm| hm.iter().map(|hs| (hs.region, hs.id.clone(), hs.walk_to)).collect())
+                                        .unwrap_or_default();
+                                    draw_hotspot_overlay(
+                                        renderer, font, &hotspot_data,
+                                        colors.green, colors.yellow, 920.0,
+                                    );
+                                }
+
+                                // Walk grid overlay
+                                if self.debug_overlay.show_walkgrid {
+                                    if let Some(ref grid) = self.walk_grid {
+                                        let w = grid.width();
+                                        let h = grid.height();
+                                        let walkable_data: Vec<bool> = (0..h)
+                                            .flat_map(|y| (0..w).map(move |x| (x, y)))
+                                            .map(|(x, y)| grid.is_walkable(x, y))
+                                            .collect();
+                                        draw_walkgrid_overlay(
+                                            renderer, w, h, grid.cell_size(), grid.origin(),
+                                            &walkable_data, colors.blue, colors.red, 915.0,
+                                        );
+                                    }
+                                }
+
+                                // Walk area overlay
+                                if self.debug_overlay.show_walkareas {
+                                    if let Some(room) = self.scene_manager.current_room() {
+                                        let wa_data: Vec<(String, Vec<(f32, f32)>)> = room.walk_areas.iter()
+                                            .map(|wa| (wa.id.clone(), wa.polygon.clone()))
+                                            .collect();
+                                        draw_walkarea_overlay(renderer, font, &wa_data, colors.cyan, 925.0);
+                                    }
+                                }
+
+                                // Exit overlay
+                                if self.debug_overlay.show_exits {
+                                    if let Some(room) = self.scene_manager.current_room() {
+                                        let exit_data: Vec<(Rect, String)> = room.exits.iter()
+                                            .map(|e| (
+                                                Rect::new(e.region.0, e.region.1, e.region.2, e.region.3),
+                                                e.target_room.clone(),
+                                            ))
+                                            .collect();
+                                        draw_exit_overlay(renderer, font, &exit_data, colors.orange, 930.0);
+                                    }
+                                }
+
+                                // Player info
+                                if self.debug_overlay.show_player_info {
+                                    draw_player_info(renderer, font, self.player_pos, 935.0);
+                                }
+
+                                // Perf stats (always screen-space)
+                                if self.debug_overlay.show_perf {
+                                    draw_perf_stats(
+                                        renderer, font, &self.perf_stats,
+                                        colors.dark_bg, 1280.0, 995.0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    // Debug console rendering
+                    if self.debug_console.is_open() {
+                        if let Some(ref colors) = self.debug_color_textures {
+                            if let Some(font) = &self.bitmap_font {
+                                draw_console(
+                                    renderer, font, &self.debug_console,
+                                    colors.dark_bg, 1280.0, 720.0, 998.0,
+                                );
+                            }
+                        }
+                    }
+
                     // Render
                     if let Err(e) = renderer.render(&self.camera) {
                         log::error!("Render error: {e}");
@@ -2666,8 +2976,38 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
         WK::KeyB => KeyCode::KeyB,
         WK::KeyC => KeyCode::KeyC,
         WK::KeyD => KeyCode::KeyD,
-        WK::KeyW => KeyCode::KeyW,
+        WK::KeyE => KeyCode::KeyE,
+        WK::KeyF => KeyCode::KeyF,
+        WK::KeyG => KeyCode::KeyG,
+        WK::KeyH => KeyCode::KeyH,
+        WK::KeyI => KeyCode::KeyI,
+        WK::KeyJ => KeyCode::KeyJ,
+        WK::KeyK => KeyCode::KeyK,
+        WK::KeyL => KeyCode::KeyL,
+        WK::KeyM => KeyCode::KeyM,
+        WK::KeyN => KeyCode::KeyN,
+        WK::KeyO => KeyCode::KeyO,
+        WK::KeyP => KeyCode::KeyP,
+        WK::KeyQ => KeyCode::KeyQ,
+        WK::KeyR => KeyCode::KeyR,
         WK::KeyS => KeyCode::KeyS,
+        WK::KeyT => KeyCode::KeyT,
+        WK::KeyU => KeyCode::KeyU,
+        WK::KeyV => KeyCode::KeyV,
+        WK::KeyW => KeyCode::KeyW,
+        WK::KeyX => KeyCode::KeyX,
+        WK::KeyY => KeyCode::KeyY,
+        WK::KeyZ => KeyCode::KeyZ,
+        WK::Digit0 => KeyCode::Digit0,
+        WK::Digit1 => KeyCode::Digit1,
+        WK::Digit2 => KeyCode::Digit2,
+        WK::Digit3 => KeyCode::Digit3,
+        WK::Digit4 => KeyCode::Digit4,
+        WK::Digit5 => KeyCode::Digit5,
+        WK::Digit6 => KeyCode::Digit6,
+        WK::Digit7 => KeyCode::Digit7,
+        WK::Digit8 => KeyCode::Digit8,
+        WK::Digit9 => KeyCode::Digit9,
         WK::Backquote => KeyCode::Backquote,
         WK::Backspace => KeyCode::Backspace,
         WK::F1 => KeyCode::F1,
@@ -2675,6 +3015,27 @@ fn map_winit_key(key: winit::keyboard::KeyCode) -> Option<KeyCode> {
         WK::F9 => KeyCode::F9,
         _ => return None,
     })
+}
+
+/// Map a KeyCode to a lowercase ASCII character for debug console input.
+fn debug_key_to_char(key: KeyCode) -> Option<char> {
+    match key {
+        KeyCode::KeyA => Some('a'), KeyCode::KeyB => Some('b'), KeyCode::KeyC => Some('c'),
+        KeyCode::KeyD => Some('d'), KeyCode::KeyE => Some('e'), KeyCode::KeyF => Some('f'),
+        KeyCode::KeyG => Some('g'), KeyCode::KeyH => Some('h'), KeyCode::KeyI => Some('i'),
+        KeyCode::KeyJ => Some('j'), KeyCode::KeyK => Some('k'), KeyCode::KeyL => Some('l'),
+        KeyCode::KeyM => Some('m'), KeyCode::KeyN => Some('n'), KeyCode::KeyO => Some('o'),
+        KeyCode::KeyP => Some('p'), KeyCode::KeyQ => Some('q'), KeyCode::KeyR => Some('r'),
+        KeyCode::KeyS => Some('s'), KeyCode::KeyT => Some('t'), KeyCode::KeyU => Some('u'),
+        KeyCode::KeyV => Some('v'), KeyCode::KeyW => Some('w'), KeyCode::KeyX => Some('x'),
+        KeyCode::KeyY => Some('y'), KeyCode::KeyZ => Some('z'),
+        KeyCode::Digit0 => Some('0'), KeyCode::Digit1 => Some('1'), KeyCode::Digit2 => Some('2'),
+        KeyCode::Digit3 => Some('3'), KeyCode::Digit4 => Some('4'), KeyCode::Digit5 => Some('5'),
+        KeyCode::Digit6 => Some('6'), KeyCode::Digit7 => Some('7'), KeyCode::Digit8 => Some('8'),
+        KeyCode::Digit9 => Some('9'),
+        KeyCode::Space => Some(' '),
+        _ => None,
+    }
 }
 
 fn main() {

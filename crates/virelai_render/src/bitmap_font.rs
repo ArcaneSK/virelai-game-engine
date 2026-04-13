@@ -201,6 +201,7 @@ impl BitmapFont {
 
     /// Queue draw commands for each character glyph. The `color` parameter is reserved
     /// for future tinting support — currently all glyphs render as white.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(
         &self,
         renderer: &mut Renderer,

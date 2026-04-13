@@ -36,7 +36,7 @@ pub const COMMAND_NAMES: &[&str] = &[
 /// Parse and execute a console command string.
 /// Returns output lines to display and an action for the game loop.
 pub fn execute_command(input: &str, ctx: &ConsoleContext) -> (Vec<String>, ConsoleAction) {
-    let parts: Vec<&str> = input.trim().split_whitespace().collect();
+    let parts: Vec<&str> = input.split_whitespace().collect();
     if parts.is_empty() {
         return (vec![], ConsoleAction::None);
     }

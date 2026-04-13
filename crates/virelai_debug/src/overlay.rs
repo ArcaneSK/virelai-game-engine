@@ -156,6 +156,7 @@ pub fn draw_hotspot_overlay(
 }
 
 /// Draw blue dots for walkable cells and red dots for blocked cells.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_walkgrid_overlay(
     renderer: &mut Renderer,
     grid_width: usize,
