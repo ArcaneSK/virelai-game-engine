@@ -97,7 +97,7 @@ Shows properties of selected entity. Changes apply immediately to in-memory `Roo
 - **Console** — text input/output for editor commands (help, reload, rooms, open, clear)
 - **Asset Browser** — grid of project assets filtered by type, thumbnails for textures, click to select for inspector assignment, double-click room to open
 - **Animation Preview** — load sprite sheet, specify grid cell size, play/pause/step, frame rate slider
-- **Dialog Graph** — parse dialog TOML, display nodes as flowchart boxes with edges. Read-only. Pan/zoom.
+- **Dialog Graph** — parse dialog TOML, display nodes as flowchart boxes with edges. Read-only. Pan/zoom. Graph topology extracted from DialogFile: each `DialogNode` becomes a box. Edges are drawn for: `node.next` (solid arrow to next node ID) and each `choice.next` in `node.choices` (dashed arrow to choice target). Box color: Say=blue, Choice=green, Ai=purple. Box text shows `node.id` and first 30 characters of `node.text`.
 
 ---
 
@@ -129,6 +129,7 @@ Conversion: `world = (viewport_pos / zoom) + camera_offset`
 | Hotspot | Start drawing new hotspot rect | Drag to size rect | Cancel |
 | Walk Area | Add vertex to current polygon | — | Close polygon (finish) |
 | Exit | Start drawing new exit rect | Drag to size rect | Cancel |
+| Walkbehind | Click to place walkbehind origin | Drag to set width (height from inspector) | Cancel |
 
 ### Selection Handles
 
@@ -165,11 +166,39 @@ EditCommand {
     DeleteWalkArea { index, walk_area },
     AddExit { index, exit },
     DeleteExit { index, exit },
-    ModifyProperty { entity, field, old_value, new_value },
+    ModifyStringField { entity: SelectedEntity, field: &'static str, old_value: String, new_value: String },
+    ModifyFloatField { entity: SelectedEntity, field: &'static str, old_value: f32, new_value: f32 },
+    ModifyOptionalStringField { entity: SelectedEntity, field: &'static str, old_value: Option<String>, new_value: Option<String> },
+    ModifyRegion { entity: SelectedEntity, old_region: (f32,f32,f32,f32), new_region: (f32,f32,f32,f32) },
+    ModifyWalkTo { entity: SelectedEntity, old_value: Option<(f32,f32)>, new_value: Option<(f32,f32)> },
+    ModifyStringVec { entity: SelectedEntity, field: &'static str, old_value: Vec<String>, new_value: Vec<String> },
+    ModifyActions { entity: SelectedEntity, old_actions: HashMap<String,String>, new_actions: HashMap<String,String> },
     AddWalkAreaVertex { area_index, vertex_index, vertex },
     DeleteWalkAreaVertex { area_index, vertex_index, vertex },
+    AddWalkbehind { id: String, walkbehind: WalkbehindDef },
+    DeleteWalkbehind { id: String, walkbehind: WalkbehindDef },
+    AddLayer { index: usize, layer: LayerDef },
+    DeleteLayer { index: usize, layer: LayerDef },
+    ReorderLayer { old_index: usize, new_index: usize },
+    RenameEntity { entity: SelectedEntity, old_id: String, new_id: String },
+    DuplicateEntity { entity: SelectedEntity, new_id: String, duplicated_data: DuplicatedEntity },
 }
 ```
+
+`entity: SelectedEntity` uses the `SelectedEntity` enum defined in Section 6, which identifies entities by String ID (not index) to avoid index invalidation when entities are added or deleted. Lookups go through `room.hotspots.iter().find(|h| h.id == id)` etc.
+
+`DuplicatedEntity` is an enum matching the entity type, storing the full definition for undo:
+
+```
+enum DuplicatedEntity {
+    Hotspot(HotspotDef),
+    WalkArea(WalkAreaDef),
+    Exit(ExitDef),
+    Walkbehind(WalkbehindDef),
+}
+```
+
+Note: Layers don't have IDs, so layer add/delete/reorder commands use positional index (ordering matters for depth). Layer add/delete is performed via the scene tree context menu, not a viewport edit mode.
 
 ### UndoHistory
 
@@ -277,11 +306,11 @@ EditorState {
 }
 
 enum SelectedEntity {
-    Layer(usize),
-    Hotspot(usize),
-    WalkArea(usize),
-    Exit(usize),
-    Walkbehind(usize),
+    Layer(String),      // layer image path (unique within room)
+    Hotspot(String),    // hotspot.id
+    WalkArea(String),   // walk_area.id
+    Exit(String),       // exit.id
+    Walkbehind(String), // walkbehind.image (unique within room)
 }
 
 enum EditMode {
@@ -289,6 +318,7 @@ enum EditMode {
     PlaceHotspot,
     EditWalkArea,
     PlaceExit,
+    PlaceWalkbehind,
 }
 
 enum BottomTab {
@@ -313,6 +343,7 @@ egui-winit = "0.31"
 # crates/virelai_editor/Cargo.toml
 [dependencies]
 virelai_core.workspace = true
+virelai_scene.workspace = true
 virelai_render.workspace = true
 virelai_project.workspace = true
 virelai_asset.workspace = true
@@ -379,12 +410,7 @@ This enables `ron::ser::to_string_pretty()` for saving.
 
 ### virelai_render — Offscreen Rendering
 
-The `Renderer` needs a method to render to an offscreen texture instead of the swapchain surface:
-
-- `render_to_texture(&mut self, camera: &Camera2D, width: u32, height: u32) -> VirelaiResult<Vec<u8>>` — renders the draw queue to an RGBA pixel buffer
-- OR: expose the wgpu `Device` and `Queue` so the editor can create its own render target and pass it to egui-wgpu
-
-The simpler approach: add `pub fn device(&self) -> &wgpu::Device` and `pub fn queue(&self) -> &wgpu::Queue` accessors. The editor binary handles offscreen texture creation and egui integration directly. This avoids adding egui awareness to virelai_render.
+Add `pub fn device(&self) -> &wgpu::Device` and `pub fn queue(&self) -> &wgpu::Queue` accessors to `Renderer`. The editor binary handles offscreen texture creation and egui integration directly using these accessors. This avoids adding egui awareness to virelai_render.
 
 ### src/main.rs — Editor Subcommand
 
