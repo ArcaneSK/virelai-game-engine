@@ -3335,6 +3335,8 @@ fn run_game(project_flag: Option<String>, release: bool) {
                     art: ctx.art_dir(),
                     audio: ctx.audio_dir(),
                     scripts: ctx.scripts_dir(),
+                    plugins: ctx.plugins_dir(),
+                    locales: ctx.locales_dir(),
                 };
                 let catalog = AssetCatalog::scan(&scan_dirs);
                 log::info!("Asset catalog: {} entries", catalog.count());
@@ -3418,6 +3420,8 @@ fn run_check(project_path: Option<String>) {
         art: ctx.art_dir(),
         audio: ctx.audio_dir(),
         scripts: ctx.scripts_dir(),
+        plugins: ctx.plugins_dir(),
+        locales: ctx.locales_dir(),
     };
     let catalog = AssetCatalog::scan(&scan_dirs);
 
