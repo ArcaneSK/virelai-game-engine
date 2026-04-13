@@ -89,6 +89,8 @@ use virelai_scene::polygon::Polygon;
 use virelai_scene::scene_manager::SceneManager;
 use virelai_scene::walkgrid::WalkGrid;
 
+use virelai_plugin::registry::PluginRegistry;
+
 use virelai_debug::overlay::{
     DebugOverlay, DebugColorTextures,
     draw_hotspot_overlay, draw_walkgrid_overlay, draw_walkarea_overlay,
@@ -324,6 +326,10 @@ struct App {
     // Timing
     last_time: Instant,
 
+    // Plugins
+    #[allow(dead_code)]
+    plugin_registry: PluginRegistry,
+
     // Python scripting
     script_runtime: Option<Box<dyn ScriptRuntime>>,
     script_draw_commands: Vec<ScriptDrawCommand>,
@@ -335,6 +341,7 @@ impl App {
         catalog: Option<AssetCatalog>,
         resolved_settings: Option<ResolvedSettings>,
         compress_saves: bool,
+        plugin_registry: PluginRegistry,
     ) -> Self {
         let mut event_bus = EventBus::new();
         event_bus.subscribe(EventPriority::System, |event: &EngineEvent| {
@@ -357,6 +364,12 @@ impl App {
                 EngineEvent::VerbChanged { verb } => {
                     log::info!("Verb: {verb}");
                 }
+                EngineEvent::PluginLoaded { name, version } => {
+                    log::info!("Plugin: {name} v{version}");
+                }
+                EngineEvent::PluginError { name, reason } => {
+                    log::warn!("Plugin error ({name}): {reason}");
+                }
                 _ => {}
             }
             EventResult::Continue
@@ -373,6 +386,14 @@ impl App {
                 None
             }
         };
+
+        // Emit plugin events
+        for plugin in plugin_registry.list() {
+            event_bus.emit(EngineEvent::PluginLoaded {
+                name: plugin.manifest.name.clone(),
+                version: plugin.manifest.version.clone(),
+            });
+        }
 
         let dialog_engine = DialogEngine::new();
         let item_registry = ItemRegistry::new();
@@ -469,6 +490,7 @@ impl App {
             compress_saves,
             watcher: None,
             last_time: Instant::now(),
+            plugin_registry,
             script_runtime: None,
             script_draw_commands: Vec::new(),
         }
@@ -2093,6 +2115,16 @@ impl ApplicationHandler for App {
                                 Err(e) => log::warn!("Failed to load script {}: {e}", script_path.display()),
                             }
                         }
+                        // Load plugin scripts into the runtime
+                        for script_path in self.plugin_registry.script_paths() {
+                            if script_path.is_file() {
+                                match runtime.load_script(&script_path) {
+                                    Ok(()) => log::info!("Loaded plugin script: {}", script_path.display()),
+                                    Err(e) => log::warn!("Failed to load plugin script {}: {e}", script_path.display()),
+                                }
+                            }
+                        }
+
                         log::info!("Python scripting initialized ({} scripts, {} handlers)",
                             scripts.len(), runtime.registered_handlers().len());
                         self.script_runtime = Some(Box::new(runtime));
@@ -3346,7 +3378,7 @@ fn run_game(project_flag: Option<String>, release: bool) {
         .map(std::path::PathBuf::from)
         .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
 
-    let (project_ctx, catalog, resolved_settings, compress_saves) = if let Some(ref toml_path) =
+    let (project_ctx, catalog, resolved_settings, compress_saves, plugin_registry) = if let Some(ref toml_path) =
         project_toml
     {
         match ProjectContext::load(toml_path) {
@@ -3365,8 +3397,44 @@ fn run_game(project_flag: Option<String>, release: bool) {
                     plugins: ctx.plugins_dir(),
                     locales: ctx.locales_dir(),
                 };
-                let catalog = AssetCatalog::scan(&scan_dirs);
+                let mut catalog = AssetCatalog::scan(&scan_dirs);
                 log::info!("Asset catalog: {} entries", catalog.count());
+
+                // Load plugins
+                let (plugin_registry, plugin_errors) = if ctx.plugins_config().enabled {
+                    PluginRegistry::load_all(
+                        &ctx.plugins_dir(),
+                        ctx.project_version(),
+                        ctx.plugins_config().strict_versions,
+                    )
+                } else {
+                    (PluginRegistry::new(), Vec::new())
+                };
+
+                for error in &plugin_errors {
+                    log::warn!("Plugin error: {error}");
+                }
+                for plugin in plugin_registry.list() {
+                    log::info!("Plugin loaded: {} v{}", plugin.manifest.name, plugin.manifest.version);
+                }
+
+                // Merge plugin data directories into catalog
+                for (data_type, data_dir) in plugin_registry.data_dirs() {
+                    if data_dir.is_dir() {
+                        match data_type.as_str() {
+                            "rooms" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "ron", AssetType::Room, &mut catalog,
+                            ),
+                            "dialogs" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "toml", AssetType::Dialog, &mut catalog,
+                            ),
+                            "items" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "toml", AssetType::Item, &mut catalog,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
 
                 // Load player settings
                 let player_settings = PlayerSettings::load_from_file(&ctx.saves_dir().join("settings.toml"));
@@ -3381,11 +3449,11 @@ fn run_game(project_flag: Option<String>, release: bool) {
 
                 let compress = ctx.build_config().compress_saves || release;
 
-                (Some(ctx), Some(catalog), Some(resolved), compress)
+                (Some(ctx), Some(catalog), Some(resolved), compress, plugin_registry)
             }
             Err(e) => {
                 log::warn!("Failed to load project.toml: {e}");
-                (None, None, None, false)
+                (None, None, None, false, PluginRegistry::new())
             }
         }
     } else {
@@ -3397,12 +3465,12 @@ fn run_game(project_flag: Option<String>, release: bool) {
             &PlayerSettings::default(),
             &[],
         );
-        (None, None, Some(resolved), false)
+        (None, None, Some(resolved), false, PluginRegistry::new())
     };
 
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves);
+    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves, plugin_registry);
     event_loop.run_app(&mut app).expect("Event loop error");
     log::info!("Virelai Engine shut down cleanly");
 }

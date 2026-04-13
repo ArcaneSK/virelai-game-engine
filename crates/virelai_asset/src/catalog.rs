@@ -81,6 +81,17 @@ impl AssetCatalog {
         self.entries.iter().find(|e| e.relative_path == relative_path)
     }
 
+    /// Add entries from an additional directory (e.g., plugin data dirs).
+    pub fn scan_additional_dir(
+        project_root: &Path,
+        dir: &Path,
+        extension: &str,
+        asset_type: AssetType,
+        catalog: &mut AssetCatalog,
+    ) {
+        Self::scan_dir(project_root, dir, extension, asset_type, &mut catalog.entries);
+    }
+
     /// Total number of cataloged assets.
     pub fn count(&self) -> usize {
         self.entries.len()
