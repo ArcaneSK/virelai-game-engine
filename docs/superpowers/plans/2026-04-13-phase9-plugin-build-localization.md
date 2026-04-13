@@ -461,7 +461,21 @@ pub fn scan(dirs: &ScanDirs) -> Self {
 }
 ```
 
-Update `rescan()` identically (clear entries, then scan all directories including the two new ones).
+Update `rescan()` to clear and re-scan all directories including the two new ones:
+
+```rust
+pub fn rescan(&mut self, dirs: &ScanDirs) {
+    self.entries.clear();
+    Self::scan_dir(&dirs.project_root, &dirs.rooms, "ron", AssetType::Room, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.dialogs, "toml", AssetType::Dialog, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.items, "toml", AssetType::Item, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.art, "png", AssetType::Texture, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.audio, "ogg", AssetType::Audio, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.scripts, "py", AssetType::Script, &mut self.entries);
+    Self::scan_plugin_manifests(&dirs.project_root, &dirs.plugins, &mut self.entries);
+    Self::scan_dir(&dirs.project_root, &dirs.locales, "toml", AssetType::LocaleTable, &mut self.entries);
+}
+```
 
 - [ ] **Step 4: Add scan_plugin_manifests() helper**
 
@@ -1176,30 +1190,29 @@ impl PluginRegistry {
         }
 
         // Resolve dependency order (topological sort)
-        match Self::resolve_order(&parsed) {
-            Ok(ordered) => {
-                let mut registry = Self::new();
-                // Check for namespace collisions and warn
-                Self::check_collisions(&ordered);
-                for (manifest, root_dir) in ordered {
-                    log::info!("Loaded plugin: {} v{}", manifest.name, manifest.version);
-                    registry.plugins.push(LoadedPlugin { manifest, root_dir });
-                }
-                (registry, errors)
-            }
-            Err(cycle_err) => {
-                errors.push(cycle_err);
-                (Self::new(), errors)
-            }
+        // Returns partial order + errors for skipped/cycle plugins
+        let (ordered, resolve_errors) = Self::resolve_order(&parsed);
+        errors.extend(resolve_errors);
+
+        let mut registry = Self::new();
+        // Check for namespace collisions and warn
+        Self::check_collisions(&ordered);
+        for (manifest, root_dir) in ordered {
+            log::info!("Loaded plugin: {} v{}", manifest.name, manifest.version);
+            registry.plugins.push(LoadedPlugin { manifest, root_dir });
         }
+        (registry, errors)
     }
 
     /// Topological sort of plugins by dependency order.
-    /// Returns Error if a circular dependency is detected.
+    /// Returns the successfully ordered plugins and a list of errors.
+    /// Plugins with missing dependencies are skipped (along with anything
+    /// that transitively depends on them). Cycle participants are also
+    /// reported as errors but non-cycle plugins are still returned.
     fn resolve_order(
         plugins: &[(PluginManifest, PathBuf)],
-    ) -> Result<Vec<(PluginManifest, PathBuf)>, String> {
-        use std::collections::{HashMap, HashSet};
+    ) -> (Vec<(PluginManifest, PathBuf)>, Vec<String>) {
+        use std::collections::{HashMap, HashSet, VecDeque};
 
         let name_map: HashMap<&str, usize> = plugins
             .iter()
@@ -1208,52 +1221,103 @@ impl PluginRegistry {
             .collect();
 
         let n = plugins.len();
+        let mut errors = Vec::new();
+
+        // --- Phase 1: skip plugins with missing dependencies (transitively) ---
+        let mut skipped: HashSet<usize> = HashSet::new();
+
+        // First pass: mark plugins whose dependency is not installed
+        for (i, (manifest, _)) in plugins.iter().enumerate() {
+            for dep_name in &manifest.dependencies {
+                if !name_map.contains_key(dep_name.as_str()) {
+                    errors.push(format!(
+                        "Plugin '{}' skipped: depends on '{}' which is not installed",
+                        manifest.name, dep_name
+                    ));
+                    skipped.insert(i);
+                }
+            }
+        }
+
+        // Transitive pass: skip anything that depends on a skipped plugin
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, (manifest, _)) in plugins.iter().enumerate() {
+                if skipped.contains(&i) {
+                    continue;
+                }
+                for dep_name in &manifest.dependencies {
+                    if let Some(&dep_idx) = name_map.get(dep_name.as_str()) {
+                        if skipped.contains(&dep_idx) {
+                            errors.push(format!(
+                                "Plugin '{}' skipped: depends on skipped plugin '{}'",
+                                manifest.name, dep_name
+                            ));
+                            skipped.insert(i);
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Phase 2: topological sort on remaining plugins ---
+        let active: Vec<usize> = (0..n).filter(|i| !skipped.contains(i)).collect();
+        let active_set: HashSet<usize> = active.iter().copied().collect();
+
         let mut in_degree = vec![0usize; n];
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
 
-        for (i, (manifest, _)) in plugins.iter().enumerate() {
+        for &i in &active {
+            let manifest = &plugins[i].0;
             for dep_name in &manifest.dependencies {
                 if let Some(&dep_idx) = name_map.get(dep_name.as_str()) {
-                    adj[dep_idx].push(i);
-                    in_degree[i] += 1;
-                } else {
-                    log::warn!(
-                        "Plugin '{}' depends on '{}' which is not installed",
-                        manifest.name, dep_name
-                    );
+                    if active_set.contains(&dep_idx) {
+                        adj[dep_idx].push(i);
+                        in_degree[i] += 1;
+                    }
                 }
             }
         }
 
         // Kahn's algorithm
-        let mut queue: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
-        let mut order: Vec<usize> = Vec::with_capacity(n);
+        let mut queue: VecDeque<usize> = active.iter()
+            .copied()
+            .filter(|&i| in_degree[i] == 0)
+            .collect();
+        let mut order: Vec<usize> = Vec::with_capacity(active.len());
 
-        while let Some(node) = queue.pop() {
+        while let Some(node) = queue.pop_front() {
             order.push(node);
             for &neighbor in &adj[node] {
                 in_degree[neighbor] -= 1;
                 if in_degree[neighbor] == 0 {
-                    queue.push(neighbor);
+                    queue.push_back(neighbor);
                 }
             }
         }
 
-        if order.len() != n {
-            let cycle_names: Vec<&str> = (0..n)
-                .filter(|i| in_degree[*i] > 0)
-                .map(|i| plugins[i].0.name.as_str())
+        // Any active plugin not in order is part of a cycle
+        if order.len() != active.len() {
+            let cycle_names: Vec<&str> = active.iter()
+                .filter(|i| in_degree[**i] > 0)
+                .map(|&i| plugins[i].0.name.as_str())
                 .collect();
-            return Err(format!(
+            errors.push(format!(
                 "Circular plugin dependency detected among: {}",
                 cycle_names.join(", ")
             ));
+            // Return the partial order (non-cycle plugins) + errors
         }
 
-        Ok(order
+        let result = order
             .into_iter()
             .map(|i| (plugins[i].0.clone(), plugins[i].1.clone()))
-            .collect())
+            .collect();
+
+        (result, errors)
     }
 
     /// Warn about namespace collisions between plugins (informational only).
@@ -1449,9 +1513,10 @@ dependencies = ["plugin_x"]
 "#).unwrap();
 
     let (registry, errors) = PluginRegistry::load_all(&base, "0.1.0", false);
-    assert_eq!(registry.count(), 0);
+    // Cycle participants are excluded from the result but non-cycle plugins are kept
+    assert_eq!(registry.count(), 0); // both plugins are in the cycle
     assert!(!errors.is_empty());
-    assert!(errors[0].contains("Circular"), "Expected cycle error, got: {}", errors[0]);
+    assert!(errors.iter().any(|e| e.contains("Circular")), "Expected cycle error, got: {:?}", errors);
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -1978,7 +2043,17 @@ git commit -m "feat: add from_bytes() methods for vpak loading on RoomDef, Dialo
 ```rust
 #[derive(Subcommand)]
 enum Commands {
-    // ... existing Run, Editor, Check ...
+    // ... existing Run, Editor ...
+
+    /// Validate project structure and data integrity
+    Check {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+        /// Check a specific locale for missing/orphaned translation keys
+        #[arg(long)]
+        locale: Option<String>,
+    },
 
     /// Build a distributable game package
     Build {
@@ -2006,6 +2081,9 @@ enum Commands {
 In the `match` on `cli.command`, add arms:
 
 ```rust
+Some(Commands::Check { project, locale }) => {
+    run_check(project, locale);
+}
 Some(Commands::Build { project, target, release }) => {
     run_build(project, &target, release);
 }
@@ -2092,9 +2170,17 @@ fn run_build(project_path: Option<String>, target: &str, release: bool) {
     std::fs::create_dir_all(&target_dir).expect("Failed to create build directory");
 
     // Find engine binary
+    // NOTE: The cargo `target/` directory lives at the workspace root (where
+    // the top-level Cargo.toml is), not the project root (where project.toml
+    // lives). Use current_dir() which should be the workspace root when
+    // running `cargo run`.
     let profile = if release { "release" } else { "debug" };
     let binary_name = "virelai.exe";
-    let binary_src = ctx.root().join("target").join(profile).join(binary_name);
+    let binary_src = std::env::current_dir()
+        .expect("Failed to determine current directory")
+        .join("target")
+        .join(profile)
+        .join(binary_name);
 
     if !binary_src.is_file() {
         eprintln!(
@@ -2712,7 +2798,116 @@ git commit -m "feat: show plugins and locales in editor asset browser"
 
 ---
 
-### Task 18: Final Verification + README Update
+### Task 18: Locale Check Command (`virelai check --locale`)
+
+**Files:**
+- Modify: `src/main.rs`
+
+- [ ] **Step 1: Add locale check logic to run_check()**
+
+In `run_check()`, add handling for the `--locale` flag. If `locale` is `Some(name)`, load the default and target string tables and compare their keys:
+
+```rust
+fn run_check(project_path: Option<String>, locale: Option<String>) {
+    let project_toml = resolve_project_toml(project_path);
+    let ctx = ProjectContext::load(&project_toml).expect("Failed to load project");
+
+    // ... existing check logic (asset validation, etc.) ...
+
+    // Locale check (if --locale flag is set)
+    if let Some(target_locale) = locale {
+        check_locale(&ctx, &target_locale);
+        return;
+    }
+}
+```
+
+- [ ] **Step 2: Implement check_locale() function**
+
+```rust
+fn check_locale(ctx: &ProjectContext, target_locale: &str) {
+    use virelai_project::string_table::StringTable;
+
+    let default_locale = &ctx.localization_config().default_locale;
+    let locales_dir = ctx.locales_dir();
+
+    // Load default locale
+    let default_table = match StringTable::load(&locales_dir, default_locale) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Failed to load default locale '{}': {e}", default_locale);
+            std::process::exit(1);
+        }
+    };
+
+    // Load target locale
+    let target_table = match StringTable::load(&locales_dir, target_locale) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("Failed to load target locale '{}': {e}", target_locale);
+            std::process::exit(1);
+        }
+    };
+
+    // Compare keys
+    let default_keys: std::collections::HashSet<&str> = default_table.keys().collect();
+    let target_keys: std::collections::HashSet<&str> = target_table.keys().collect();
+
+    let mut missing: Vec<&str> = default_keys.difference(&target_keys).copied().collect();
+    let mut orphaned: Vec<&str> = target_keys.difference(&default_keys).copied().collect();
+    missing.sort();
+    orphaned.sort();
+
+    // Report
+    if !missing.is_empty() {
+        println!("Missing translations in '{}' ({} keys):", target_locale, missing.len());
+        for key in &missing {
+            println!("  - {key}");
+        }
+    }
+
+    if !orphaned.is_empty() {
+        println!("Orphaned keys in '{}' ({} keys):", target_locale, orphaned.len());
+        for key in &orphaned {
+            println!("  - {key}");
+        }
+    }
+
+    let total_default = default_keys.len();
+    let translated = total_default - missing.len();
+    println!(
+        "\nSummary: {}/{} keys translated ({:.0}%)",
+        translated,
+        total_default,
+        if total_default > 0 { translated as f64 / total_default as f64 * 100.0 } else { 100.0 }
+    );
+
+    if !missing.is_empty() {
+        std::process::exit(1);
+    }
+}
+```
+
+- [ ] **Step 3: Verify compilation**
+
+Run: `cargo check`
+Expected: compiles. The `virelai check --locale fr` command is wired up.
+
+- [ ] **Step 4: Manual test**
+
+Run: `cargo run -- check --project test_project/project.toml --locale fr`
+Expected: reports any missing/orphaned keys between `en.toml` (default) and `fr.toml`.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/main.rs
+git commit -m "feat: add virelai check --locale for translation coverage validation"
+```
+
+---
+
+### Task 19: Final Verification + README Update
 
 **Files:**
 - Modify: `README.md`
@@ -2766,6 +2961,7 @@ Verify the following manually:
 - [ ] Set `text_key` on a dialog node, create matching locale entries -> French text displays when locale = "fr"
 - [ ] Options menu shows language dropdown when 2+ locales configured
 - [ ] Changing language in options reloads text immediately
+- [ ] `virelai check --project test_project/project.toml --locale fr` reports translation coverage
 
 - [ ] **Step 5: Commit**
 
