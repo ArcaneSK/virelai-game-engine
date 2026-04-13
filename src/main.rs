@@ -89,6 +89,7 @@ use virelai_scene::polygon::Polygon;
 use virelai_scene::scene_manager::SceneManager;
 use virelai_scene::walkgrid::WalkGrid;
 
+use virelai_asset::vpak::VpakReader;
 use virelai_plugin::registry::PluginRegistry;
 use virelai_project::string_table::StringTable;
 
@@ -206,6 +207,26 @@ struct AIGenerationResponse {
 }
 
 // -- Texture helpers ---------------------------------------------------------
+
+/// Read a project file, checking vpak first, then filesystem.
+/// This is the indirection layer for future vpak-based asset loading.
+#[allow(dead_code)]
+fn read_project_file(
+    relative_path: &str,
+    vpak_reader: &mut Option<VpakReader>,
+    project_root: &std::path::Path,
+) -> Result<Vec<u8>, String> {
+    // Try vpak first
+    if let Some(reader) = vpak_reader.as_mut() {
+        if let Some(data) = reader.read_entry(relative_path) {
+            return Ok(data);
+        }
+    }
+    // Fall back to filesystem
+    let full_path = project_root.join(relative_path);
+    std::fs::read(&full_path)
+        .map_err(|e| format!("Failed to read {}: {e}", full_path.display()))
+}
 
 /// Resolve dialog text using localization.
 /// Checks text_key against the string table first, then falls back to inline text.
@@ -351,6 +372,10 @@ struct App {
 
     // Localization
     string_table: Option<StringTable>,
+
+    // Vpak archive (for distributable builds)
+    #[allow(dead_code)]
+    vpak_reader: Option<VpakReader>,
 
     // Python scripting
     script_runtime: Option<Box<dyn ScriptRuntime>>,
@@ -515,6 +540,7 @@ impl App {
             last_time: Instant::now(),
             plugin_registry,
             string_table,
+            vpak_reader: None,
             script_runtime: None,
             script_draw_commands: Vec::new(),
         }
@@ -3569,9 +3595,32 @@ fn run_game(project_flag: Option<String>, release: bool) {
         (None, None, Some(resolved), false, PluginRegistry::new(), None)
     };
 
+    // Check for game.vpak next to the binary (distributable builds)
+    let vpak_reader = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .and_then(|dir| {
+            let vpak_path = dir.join("game.vpak");
+            if vpak_path.is_file() {
+                match VpakReader::open(&vpak_path) {
+                    Ok(reader) => {
+                        log::info!("Loaded game.vpak with {} entries", reader.list_entries().len());
+                        Some(reader)
+                    }
+                    Err(e) => {
+                        log::error!("Failed to open game.vpak: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        });
+
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves, plugin_registry, string_table);
+    app.vpak_reader = vpak_reader;
     event_loop.run_app(&mut app).expect("Event loop error");
     log::info!("Virelai Engine shut down cleanly");
 }
