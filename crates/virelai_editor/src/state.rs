@@ -92,6 +92,10 @@ pub struct EditorState {
     pub console_input: String,
     pub console_output: Vec<String>,
 
+    // Viewport rect (set by render loop, read by overlays).
+    /// (left, top, width, height) in screen pixels.
+    pub viewport_rect: Option<(f32, f32, f32, f32)>,
+
     // Dialog graph
     pub dialog_graph_path: Option<String>,
     pub dialog_graph_offset: Vector2,
@@ -131,6 +135,7 @@ impl Default for EditorState {
             anim_elapsed: 0.0,
             console_input: String::new(),
             console_output: Vec::new(),
+            viewport_rect: None,
             dialog_graph_path: None,
             dialog_graph_offset: Vector2::ZERO,
             dialog_graph_zoom: 1.0,

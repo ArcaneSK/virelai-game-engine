@@ -328,14 +328,103 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     });
 
     egui::CentralPanel::default().show(ctx, |ui| {
-        ui.heading("Viewport");
-        ui.label("Scene viewport will render here.");
-        if let Some(room) = &editor_state.current_room {
-            ui.label(format!("Room: {}", room.id));
-        } else {
-            ui.label("No room loaded. Use File > New Room or Open Room.");
-        }
+        render_viewport(ui, editor_state);
     });
+}
+
+/// Render the viewport area with room background, pan, and zoom.
+fn render_viewport(ui: &mut egui::Ui, editor_state: &mut EditorState) {
+    // Reserve the full available area for the viewport.
+    let available = ui.available_size();
+    let (response, painter) =
+        ui.allocate_painter(available, egui::Sense::click_and_drag());
+    let viewport_rect = response.rect;
+
+    // Draw room background color (fallback: no offscreen texture pipeline).
+    let bg_color = if let Some(room) = &editor_state.current_room {
+        let (r, g, b, a) = room.background_color;
+        egui::Color32::from_rgba_unmultiplied(
+            (r * 255.0) as u8,
+            (g * 255.0) as u8,
+            (b * 255.0) as u8,
+            (a * 255.0) as u8,
+        )
+    } else {
+        egui::Color32::from_rgb(40, 40, 50) // dark default when no room loaded
+    };
+    painter.rect_filled(viewport_rect, 0.0, bg_color);
+
+    // Handle pan (middle-mouse-drag or alt+left-drag).
+    if response.dragged_by(egui::PointerButton::Middle) {
+        let delta = response.drag_delta();
+        editor_state.camera_offset.x -= delta.x / editor_state.zoom_level;
+        editor_state.camera_offset.y -= delta.y / editor_state.zoom_level;
+    }
+
+    // Handle zoom (scroll wheel).
+    let scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
+    if scroll_delta != 0.0 && response.hovered() {
+        let zoom_factor = 1.0 + scroll_delta * 0.002;
+        let new_zoom = (editor_state.zoom_level * zoom_factor).clamp(0.1, 10.0);
+
+        // Zoom toward the mouse pointer position.
+        if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
+            let mouse_in_viewport = (
+                pointer_pos.x - viewport_rect.left(),
+                pointer_pos.y - viewport_rect.top(),
+            );
+            // World position under mouse before zoom.
+            let world_before = (
+                mouse_in_viewport.0 / editor_state.zoom_level + editor_state.camera_offset.x,
+                mouse_in_viewport.1 / editor_state.zoom_level + editor_state.camera_offset.y,
+            );
+            editor_state.zoom_level = new_zoom;
+            // World position under mouse after zoom.
+            let world_after = (
+                mouse_in_viewport.0 / editor_state.zoom_level + editor_state.camera_offset.x,
+                mouse_in_viewport.1 / editor_state.zoom_level + editor_state.camera_offset.y,
+            );
+            // Adjust camera so the same world point stays under the mouse.
+            editor_state.camera_offset.x += world_before.0 - world_after.0;
+            editor_state.camera_offset.y += world_before.1 - world_after.1;
+        } else {
+            editor_state.zoom_level = new_zoom;
+        }
+    }
+
+    // Show zoom level and camera info.
+    let info_text = format!(
+        "Zoom: {:.0}% | Camera: ({:.0}, {:.0})",
+        editor_state.zoom_level * 100.0,
+        editor_state.camera_offset.x,
+        editor_state.camera_offset.y,
+    );
+    painter.text(
+        egui::pos2(viewport_rect.left() + 8.0, viewport_rect.bottom() - 20.0),
+        egui::Align2::LEFT_BOTTOM,
+        &info_text,
+        egui::FontId::proportional(12.0),
+        egui::Color32::from_white_alpha(180),
+    );
+
+    // Show "no room" message if applicable.
+    if editor_state.current_room.is_none() {
+        painter.text(
+            viewport_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "No room loaded.\nUse File > New Room or Open Room.",
+            egui::FontId::proportional(18.0),
+            egui::Color32::from_white_alpha(120),
+        );
+    }
+
+    // Store the viewport rect for use by overlays.
+    editor_state.viewport_rect = Some((
+        viewport_rect.left(),
+        viewport_rect.top(),
+        viewport_rect.width(),
+        viewport_rect.height(),
+    ));
 }
 
 fn main() {
