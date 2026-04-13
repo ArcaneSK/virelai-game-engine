@@ -695,3 +695,19 @@ impl ScriptRuntime for PyO3Runtime {
 // PyO3Runtime is Send because all Python objects are accessed only within
 // Python::with_gil blocks on the main thread. The PyObject handles are
 // Send in PyO3 0.23+.
+
+// ---------------------------------------------------------------------------
+// Public free functions for setting/clearing the thread-local snapshot
+// ---------------------------------------------------------------------------
+
+/// Set the engine context snapshot in thread-local storage for Python API access.
+/// Call this before dispatching events or executing Python code from the game loop.
+pub fn set_snapshot(snapshot: EngineContextSnapshot) {
+    SNAPSHOT.with(|s| *s.borrow_mut() = Some(snapshot));
+}
+
+/// Clear the engine context snapshot from thread-local storage.
+/// Call this after dispatching events or executing Python code from the game loop.
+pub fn clear_snapshot() {
+    SNAPSHOT.with(|s| *s.borrow_mut() = None);
+}

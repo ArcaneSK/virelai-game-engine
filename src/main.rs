@@ -76,6 +76,11 @@ use virelai_debug::overlay::{
 use virelai_debug::console::{DebugConsole, draw_console};
 use virelai_debug::commands::{ConsoleAction, ConsoleContext, COMMAND_NAMES, execute_command};
 use virelai_debug::perf::PerfStats;
+use virelai_script::actions::{ScriptAction, ScriptDrawCommand};
+use virelai_script::api::EngineContextSnapshot;
+use virelai_script::loader::discover_scripts;
+use virelai_script::runtime::{ScriptRuntime, event_to_data};
+use virelai_script::pyo3_runtime::PyO3Runtime;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
@@ -297,6 +302,10 @@ struct App {
 
     // Timing
     last_time: Instant,
+
+    // Python scripting
+    script_runtime: Option<Box<dyn ScriptRuntime>>,
+    script_draw_commands: Vec<ScriptDrawCommand>,
 }
 
 impl App {
@@ -439,6 +448,8 @@ impl App {
             compress_saves,
             watcher: None,
             last_time: Instant::now(),
+            script_runtime: None,
+            script_draw_commands: Vec::new(),
         }
     }
 
@@ -598,6 +609,11 @@ impl App {
             exit_id
         );
 
+        // Emit RoomExited for the old room
+        if let Some(old_room_id) = self.scene_manager.current_room_id().map(|s| s.to_string()) {
+            self.event_bus.emit(EngineEvent::RoomExited { room_id: old_room_id });
+        }
+
         if let Some(renderer) = &mut self.renderer {
             renderer.clear_textures();
         }
@@ -659,6 +675,9 @@ impl App {
                 }
             }
         }
+
+        // Emit RoomEntered for the new room
+        self.event_bus.emit(EngineEvent::RoomEntered { room_id: target_room_id.to_string() });
     }
 
     /// Check if a hotspot is visible given the current flags.
@@ -1229,6 +1248,76 @@ impl App {
         }
     }
 
+    /// Build an EngineContextSnapshot for Python API access.
+    fn build_engine_snapshot(&self) -> EngineContextSnapshot {
+        EngineContextSnapshot {
+            flags: self.flags.all_flags().iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            inventory: self.inventory.items().to_vec(),
+            dialog_active: self.dialog_state.is_some(),
+            dialog_node: None, // simplified for now
+            current_room: self.scene_manager.current_room_id().unwrap_or("").to_string(),
+            hotspots: self.hotspot_map.as_ref()
+                .map(|hm| hm.iter().map(|h| (h.id.clone(), h.name.clone())).collect())
+                .unwrap_or_default(),
+            camera_position: (self.camera.position().x, self.camera.position().y),
+            animation_state: self.anim_state.current_state().to_string(),
+            player_position: (self.player_pos.x, self.player_pos.y),
+        }
+    }
+
+    /// Apply a ScriptAction from Python to game state.
+    fn apply_script_action(&mut self, action: ScriptAction) {
+        match action {
+            ScriptAction::SetFlag { key, value } => self.flags.set(&key, value),
+            ScriptAction::AddItem { item_id } => self.inventory.add(&item_id),
+            ScriptAction::RemoveItem { item_id } => { self.inventory.remove(&item_id); },
+            ScriptAction::StartDialog { character_id, start_node } => {
+                self.dialog_state = self.dialog_engine.start_dialog(&character_id, &start_node);
+                if self.dialog_state.is_some() {
+                    self.mode = InteractionMode::Dialog;
+                }
+            },
+            ScriptAction::GoToRoom { room_id } => {
+                self.transition_to_room(&room_id, "script");
+            },
+            ScriptAction::SetPlayerPosition { x, y } => {
+                self.player_pos = Vector2::new(x, y);
+            },
+            ScriptAction::WalkPlayerTo { x, y } => {
+                if let Some(grid) = &self.walk_grid {
+                    let start = Vector2::new(
+                        self.player_pos.x + SPRITE_SIZE / 2.0,
+                        self.player_pos.y + SPRITE_SIZE / 2.0,
+                    );
+                    if let Some(path) = grid.find_path(start, Vector2::new(x, y)) {
+                        self.path_follower = Some(PathFollower::new(path, PLAYER_SPEED));
+                    }
+                }
+            },
+            ScriptAction::SetCameraPosition { x, y } => self.camera.set_position(Vector2::new(x, y)),
+            ScriptAction::SetCameraFollowSpeed { speed } => self.camera.set_follow_speed(speed),
+            ScriptAction::PlayMusic { path } => {
+                if let Some(audio) = &mut self.audio_engine {
+                    let _ = audio.play_music(std::path::Path::new(&path));
+                }
+            },
+            ScriptAction::StopMusic => {
+                if let Some(audio) = &mut self.audio_engine {
+                    audio.stop_music();
+                }
+            },
+            ScriptAction::SetAnimationState { state_name } => self.anim_state.set_state(&state_name),
+            ScriptAction::DrawText { text, x, y, scale, color } => {
+                self.script_draw_commands.push(ScriptDrawCommand::Text { text, x, y, scale, color });
+            },
+            ScriptAction::DrawRect { x, y, w, h, color } => {
+                self.script_draw_commands.push(ScriptDrawCommand::Rect { x, y, w, h, color });
+            },
+            ScriptAction::ClearDrawing => self.script_draw_commands.clear(),
+            ScriptAction::Log { message } => log::info!("[script] {}", message),
+        }
+    }
+
     /// Build a ConsoleContext snapshot from current game state.
     fn build_console_context(&self) -> ConsoleContext {
         let all_flags: Vec<(String, bool)> = self.flags.all_flags()
@@ -1320,6 +1409,37 @@ impl App {
                         overlay_type
                     ));
                 }
+            }
+            ConsoleAction::PyEval { code } => {
+                if let Some(runtime) = &mut self.script_runtime {
+                    match runtime.evaluate(&code) {
+                        Ok(result) => self.debug_console.push_output(&result),
+                        Err(e) => self.debug_console.push_output(&format!("Error: {e}")),
+                    }
+                } else {
+                    self.debug_console.push_output("Python scripting not available");
+                }
+            }
+            ConsoleAction::PyExec { code } => {
+                // Build snapshot for API access
+                let snapshot = self.build_engine_snapshot();
+                virelai_script::pyo3_runtime::set_snapshot(snapshot);
+
+                if let Some(runtime) = &mut self.script_runtime {
+                    match runtime.execute(&code) {
+                        Ok(actions) => {
+                            self.debug_console.push_output("OK");
+                            for action in actions {
+                                self.apply_script_action(action);
+                            }
+                        }
+                        Err(e) => self.debug_console.push_output(&format!("Error: {e}")),
+                    }
+                } else {
+                    self.debug_console.push_output("Python scripting not available");
+                }
+
+                virelai_script::pyo3_runtime::clear_snapshot();
             }
         }
     }
@@ -1939,12 +2059,39 @@ impl ApplicationHandler for App {
             }
         }
 
+        // Initialize Python scripting runtime
+        if let Some(ref ctx) = self.project_ctx {
+            let scripts_dir = ctx.scripts_dir();
+            if scripts_dir.is_dir() {
+                match PyO3Runtime::new() {
+                    Ok(mut runtime) => {
+                        let scripts = discover_scripts(&scripts_dir);
+                        for script_path in &scripts {
+                            match runtime.load_script(script_path) {
+                                Ok(()) => log::info!("Loaded script: {}", script_path.display()),
+                                Err(e) => log::warn!("Failed to load script {}: {e}", script_path.display()),
+                            }
+                        }
+                        log::info!("Python scripting initialized ({} scripts, {} handlers)",
+                            scripts.len(), runtime.registered_handlers().len());
+                        self.script_runtime = Some(Box::new(runtime));
+                    }
+                    Err(e) => log::warn!("Failed to initialize Python runtime: {e}"),
+                }
+            }
+        }
+
         // Start file watcher for hot reload
         if let Some(ref ctx) = self.project_ctx {
             let rooms = ctx.rooms_dir();
             let dialogs = ctx.dialogs_dir();
             let items = ctx.items_dir();
-            match FileWatcher::new(&[&rooms, &dialogs, &items]) {
+            let scripts = ctx.scripts_dir();
+            let mut watch_dirs: Vec<&std::path::Path> = vec![&rooms, &dialogs, &items];
+            if scripts.is_dir() {
+                watch_dirs.push(&scripts);
+            }
+            match FileWatcher::new(&watch_dirs) {
                 Ok(w) => {
                     log::info!("File watcher started for hot reload");
                     self.watcher = Some(w);
@@ -2154,6 +2301,19 @@ impl ApplicationHandler for App {
                                         });
                                     }
                                     Err(e) => log::warn!("Hot reload failed for {}: {e}", path.display()),
+                                }
+                            } else if ext == "py" {
+                                if let Some(runtime) = &mut self.script_runtime {
+                                    match runtime.reload_script(path) {
+                                        Ok(()) => {
+                                            log::info!("Hot reloaded script: {}", path.display());
+                                            self.event_bus.emit(EngineEvent::AssetReloaded {
+                                                path: path.to_string_lossy().to_string(),
+                                                asset_type: virelai_core::events::ReloadedAssetType::Script,
+                                            });
+                                        }
+                                        Err(e) => log::warn!("Failed to reload script: {e}"),
+                                    }
                                 }
                             }
                         }
@@ -2729,8 +2889,27 @@ impl ApplicationHandler for App {
                 );
                 self.camera.follow(player_center, dt);
 
-                // -- Dispatch events --
-                self.event_bus.dispatch();
+                // -- Dispatch events (per-event, interleaved with Python handlers) --
+                let events = self.event_bus.dispatch_iter();
+                for event in &events {
+                    // Engine handlers first
+                    self.event_bus.dispatch_to_handlers(event);
+
+                    // Python handlers second
+                    if let Some((event_name, event_data)) = event_to_data(event) {
+                        let snapshot = self.build_engine_snapshot();
+                        virelai_script::pyo3_runtime::set_snapshot(snapshot);
+
+                        if let Some(runtime) = &mut self.script_runtime {
+                            let actions = runtime.dispatch_event(&event_name, &event_data);
+                            for action in actions {
+                                self.apply_script_action(action);
+                            }
+                        }
+
+                        virelai_script::pyo3_runtime::clear_snapshot();
+                    }
+                }
 
                 // -- Pre-compute tooltip and selected-item text (before renderer borrow) --
                 let tooltip_text: Option<String> =
@@ -2889,6 +3068,27 @@ impl ApplicationHandler for App {
                                 999.0,
                                 0.0,
                             );
+                        }
+                    }
+
+                    // -- Script draw commands (depth 890) --
+                    for cmd in &self.script_draw_commands {
+                        match cmd {
+                            ScriptDrawCommand::Text { text, x, y, scale, .. } => {
+                                if let Some(font) = &self.bitmap_font {
+                                    font.draw_text(renderer, text, Vector2::new(*x, *y), Color::WHITE, *scale, 890.0, 0.0);
+                                }
+                            }
+                            ScriptDrawCommand::Rect { x, y, w, h, .. } => {
+                                renderer.draw(DrawCommand {
+                                    texture_index: self.ui_tex,
+                                    src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                                    position: Vector2::new(*x, *y),
+                                    size: Vector2::new(*w, *h),
+                                    depth: 890.0,
+                                    scroll_factor: 0.0,
+                                });
+                            }
                         }
                     }
 
