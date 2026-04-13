@@ -84,6 +84,12 @@ impl DialogFile {
         toml::from_str(toml_str).map_err(|e| format!("Failed to parse dialog TOML: {e}"))
     }
 
+    pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let s = std::str::from_utf8(bytes)
+            .map_err(|e| format!("Invalid UTF-8 in dialog data: {e}"))?;
+        Self::from_toml(s)
+    }
+
     pub fn find_node(&self, id: &str) -> Option<&DialogNode> {
         self.nodes.iter().find(|n| n.id == id)
     }

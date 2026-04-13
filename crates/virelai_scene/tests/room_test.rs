@@ -111,3 +111,20 @@ fn room_serialize_round_trip() {
     assert_eq!(original.hotspots[0].id, deserialized.hotspots[0].id);
     assert_eq!(original.exits[0].target_room, deserialized.exits[0].target_room);
 }
+
+#[test]
+fn room_from_ron_bytes_round_trip() {
+    let bytes = SAMPLE_ROOM.as_bytes();
+    let room = RoomDef::from_ron_bytes(bytes).expect("Failed to parse RON bytes");
+    assert_eq!(room.id, "tavern");
+    assert_eq!(room.hotspots.len(), 1);
+    assert_eq!(room.exits.len(), 1);
+}
+
+#[test]
+fn room_from_ron_bytes_invalid_utf8() {
+    let bad_bytes: &[u8] = &[0xFF, 0xFE, 0x00];
+    let result = RoomDef::from_ron_bytes(bad_bytes);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("UTF-8"));
+}

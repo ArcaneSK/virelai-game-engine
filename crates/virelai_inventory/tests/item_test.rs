@@ -180,3 +180,21 @@ fn registry_find_use_on_no_match() {
     let use_on = registry.find_use_on("rusty_key", "door");
     assert!(use_on.is_none());
 }
+
+#[test]
+fn item_from_toml_bytes_round_trip() {
+    let bytes = SAMPLE_ITEM.as_bytes();
+    let item_file = ItemFile::from_toml_bytes(bytes).expect("Failed to parse TOML bytes");
+    assert_eq!(item_file.item.id, "rusty_key");
+    assert_eq!(item_file.item.name, "Rusty Key");
+    assert_eq!(item_file.combinations.len(), 1);
+    assert_eq!(item_file.use_on.len(), 1);
+}
+
+#[test]
+fn item_from_toml_bytes_invalid_utf8() {
+    let bad_bytes: &[u8] = &[0xFF, 0xFE, 0x00];
+    let result = ItemFile::from_toml_bytes(bad_bytes);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("UTF-8"));
+}

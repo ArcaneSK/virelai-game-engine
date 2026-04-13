@@ -43,4 +43,11 @@ impl ItemFile {
     pub fn from_toml(toml_str: &str) -> Result<Self, String> {
         toml::from_str(toml_str).map_err(|e| format!("Failed to parse item TOML: {e}"))
     }
+
+    /// Parse an item file from raw bytes (UTF-8 TOML).
+    pub fn from_toml_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let s = std::str::from_utf8(bytes)
+            .map_err(|e| format!("Invalid UTF-8 in item data: {e}"))?;
+        Self::from_toml(s)
+    }
 }

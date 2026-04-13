@@ -427,3 +427,19 @@ next = "drink"
     assert_eq!(choices[0].text_key, Some("dialog.innkeeper.choice_room".to_string()));
     assert_eq!(choices[1].text_key, None);
 }
+
+#[test]
+fn dialog_from_toml_bytes_round_trip() {
+    let bytes = SAMPLE_DIALOG.as_bytes();
+    let dialog = DialogFile::from_toml_bytes(bytes).expect("Failed to parse TOML bytes");
+    assert_eq!(dialog.meta.character_id, "innkeeper");
+    assert_eq!(dialog.nodes.len(), 4);
+}
+
+#[test]
+fn dialog_from_toml_bytes_invalid_utf8() {
+    let bad_bytes: &[u8] = &[0xFF, 0xFE, 0x00];
+    let result = DialogFile::from_toml_bytes(bad_bytes);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("UTF-8"));
+}
