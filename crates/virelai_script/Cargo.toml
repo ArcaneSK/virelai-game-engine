@@ -10,6 +10,11 @@ log.workspace = true
 [features]
 default = ["pyo3"]
 pyo3 = ["dep:pyo3"]
+# RustPython feature is defined but the rustpython-vm dependency is not yet
+# added because rustpython-vm 0.4 may not be published. The module compiles
+# only when this feature is NOT enabled. Enable once a compatible version
+# of rustpython-vm is available.
+rustpython = []
 
 [dependencies.pyo3]
 workspace = true
