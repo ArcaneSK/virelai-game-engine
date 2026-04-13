@@ -399,6 +399,7 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     // --- Bottom tabs (Task 16) ---
     egui::TopBottomPanel::bottom("bottom_tabs")
         .default_height(200.0)
+        .min_height(60.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -438,6 +439,8 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                     virelai_editor::panels::dialog_graph::show_dialog_graph(ui, editor_state);
                 }
             }
+            // Fill remaining space so the panel doesn't collapse when content is short
+            ui.allocate_space(ui.available_size());
         });
 
     // Left panel: scene tree.
