@@ -1,0 +1,1 @@
+//! Dialog graph editor panel.

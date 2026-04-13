@@ -1,0 +1,1 @@
+//! Animation preview panel.
