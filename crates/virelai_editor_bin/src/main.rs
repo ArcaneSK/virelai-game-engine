@@ -410,6 +410,57 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                     }
                 }
             });
+            ui.menu_button("Project", |ui| {
+                if ui.button("New Project...").clicked() {
+                    editor_state.show_new_project_dialog = true;
+                    ui.close_menu();
+                }
+                if ui.button("Open Project...").clicked() {
+                    editor_state.show_file_picker = true;
+                    ui.close_menu();
+                }
+                ui.menu_button("Recent Projects", |ui| {
+                    let projects: Vec<_> = editor_state.recent_projects.list().to_vec();
+                    if projects.is_empty() {
+                        ui.label("(none)");
+                    } else {
+                        for project in &projects {
+                            let exists = std::path::Path::new(&project.path).exists();
+                            let label = if exists {
+                                project.name.clone()
+                            } else {
+                                format!("{} (missing)", project.name)
+                            };
+                            let btn = ui.add_enabled(exists, egui::Button::new(label));
+                            if btn.clicked() {
+                                editor_state.pending_open_project =
+                                    Some(std::path::PathBuf::from(&project.path));
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Project Settings").clicked() {
+                    editor_state.show_project_settings = true;
+                    ui.close_menu();
+                }
+                if ui.button("Close Project").clicked() {
+                    if editor_state.dirty {
+                        editor_state.show_unsaved_changes_dialog = true;
+                        // pending_close handled by existing unsaved dialog
+                    } else {
+                        editor_state.editor_mode = EditorMode::Welcome;
+                        editor_state.current_room = None;
+                        editor_state.current_room_path = None;
+                        editor_state.project_context = None;
+                        editor_state.project_path = None;
+                        editor_state.rooms_dir = None;
+                        editor_state.asset_entries.clear();
+                    }
+                    ui.close_menu();
+                }
+            });
             ui.menu_button("Edit", |ui| {
                 if ui
                     .add(egui::Button::new("Undo").shortcut_text("Ctrl+Z"))
@@ -513,6 +564,8 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     show_open_room_dialog(ctx, editor_state);
     show_save_as_dialog(ctx, editor_state);
     show_unsaved_changes_dialog(ctx, editor_state);
+    show_new_project_dialog(ctx, editor_state);
+    show_project_settings_window(ctx, editor_state);
 }
 
 // ---------------------------------------------------------------------------
@@ -904,6 +957,97 @@ fn show_unsaved_changes_dialog(ctx: &egui::Context, state: &mut EditorState) {
                 }
             });
         });
+}
+
+fn show_new_project_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_new_project_dialog {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("New Project")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.text_edit_singleline(&mut state.new_project_name);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Location:");
+                ui.text_edit_singleline(&mut state.new_project_path);
+            });
+            ui.horizontal(|ui| {
+                let name = state.new_project_name.trim().to_string();
+                let path = state.new_project_path.trim().to_string();
+                let enabled = !name.is_empty() && !path.is_empty();
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Create"))
+                    .clicked()
+                {
+                    let parent = std::path::Path::new(&path);
+                    match virelai_project::scaffold::scaffold_project(&name, parent) {
+                        Ok(project_dir) => {
+                            let project_toml = project_dir.join("project.toml");
+                            state
+                                .recent_projects
+                                .add(&name, &project_toml.to_string_lossy());
+                            let _ = state.recent_projects.save();
+                            state.pending_open_project = Some(project_toml);
+                            state.show_new_project_dialog = false;
+                        }
+                        Err(e) => {
+                            log::error!("Failed to scaffold project: {e}");
+                        }
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    state.show_new_project_dialog = false;
+                }
+            });
+        });
+
+    if !open {
+        state.show_new_project_dialog = false;
+    }
+}
+
+fn show_project_settings_window(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_project_settings {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("Project Settings")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            if let Some(pc) = &state.project_context {
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.label(pc.project_name());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Version:");
+                    ui.label(pc.project_version());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Path:");
+                    ui.label(pc.root().display().to_string());
+                });
+            } else {
+                ui.label("No project loaded.");
+            }
+            if ui.button("Close").clicked() {
+                state.show_project_settings = false;
+            }
+        });
+
+    if !open {
+        state.show_project_settings = false;
+    }
 }
 
 /// Render the viewport area with room background, pan, and zoom.
