@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui_wgpu::ScreenDescriptor;
 use virelai_editor::interaction::entity_at_point;
-use virelai_editor::state::{EditMode, EditorState, SelectedEntity};
+use virelai_editor::state::{BottomTab, EditMode, EditorState, SelectedEntity};
 use virelai_editor::undo::{EditCommand, UndoHistory};
 use virelai_scene::room::{ExitDef, HotspotDef, WalkAreaDef, WalkbehindDef};
 use winit::application::ApplicationHandler;
@@ -269,7 +269,16 @@ impl ApplicationHandler for EditorApp {
 
         match event {
             WindowEvent::CloseRequested => {
-                event_loop.exit();
+                if self.editor_state.dirty {
+                    self.editor_state.show_unsaved_changes_dialog = true;
+                    self.editor_state.pending_close = true;
+                    // Don't exit yet; let the dialog handle it.
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                } else {
+                    event_loop.exit();
+                }
             }
             WindowEvent::Resized(new_size) => {
                 if let Some(gpu) = &mut self.gpu {
@@ -295,42 +304,78 @@ impl ApplicationHandler for EditorApp {
 /// Build the editor UI using egui.
 #[allow(deprecated)]
 fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
+    // --- Dirty tracking: update window title (Task 17) ---
+    {
+        let room_label = editor_state
+            .current_room
+            .as_ref()
+            .map(|r| r.id.as_str())
+            .unwrap_or("(no room)");
+        let dirty_marker = if editor_state.dirty { " *" } else { "" };
+        let title = format!("Virelai Editor - {room_label}{dirty_marker}");
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+    }
+
+    // --- Keyboard shortcuts (Task 17) ---
+    handle_keyboard_shortcuts(ctx, editor_state);
+
+    // --- Menu bar (Task 17) ---
     egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
         egui::menu::bar(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui.button("New Room").clicked() {
+                    editor_state.show_new_room_dialog = true;
+                    editor_state.new_room_id_input.clear();
                     ui.close_menu();
                 }
                 if ui.button("Open Room...").clicked() {
+                    editor_state.show_open_room_dialog = true;
                     ui.close_menu();
                 }
-                if ui.button("Save").clicked() {
+                if ui
+                    .add(egui::Button::new("Save").shortcut_text("Ctrl+S"))
+                    .clicked()
+                {
+                    save_current_room(editor_state);
+                    ui.close_menu();
+                }
+                if ui.button("Save As...").clicked() {
+                    editor_state.show_save_as_dialog = true;
+                    editor_state.save_as_input = editor_state
+                        .current_room
+                        .as_ref()
+                        .map(|r| format!("{}.ron", r.id))
+                        .unwrap_or_default();
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Play").clicked() {
+                    spawn_play(editor_state);
                     ui.close_menu();
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
-                    std::process::exit(0);
+                    if editor_state.dirty {
+                        editor_state.show_unsaved_changes_dialog = true;
+                        editor_state.pending_close = true;
+                    } else {
+                        std::process::exit(0);
+                    }
                 }
             });
             ui.menu_button("Edit", |ui| {
-                if ui.button("Undo").clicked() {
-                    if let Some(room) = &mut editor_state.current_room {
-                        virelai_editor::undo::UndoHistory::undo(
-                            &mut editor_state.undo_history,
-                            room,
-                        );
-                        editor_state.dirty = true;
-                    }
+                if ui
+                    .add(egui::Button::new("Undo").shortcut_text("Ctrl+Z"))
+                    .clicked()
+                {
+                    do_undo(editor_state);
                     ui.close_menu();
                 }
-                if ui.button("Redo").clicked() {
-                    if let Some(room) = &mut editor_state.current_room {
-                        virelai_editor::undo::UndoHistory::redo(
-                            &mut editor_state.undo_history,
-                            room,
-                        );
-                        editor_state.dirty = true;
-                    }
+                if ui
+                    .add(egui::Button::new("Redo").shortcut_text("Ctrl+Y"))
+                    .clicked()
+                {
+                    do_redo(editor_state);
                     ui.close_menu();
                 }
             });
@@ -341,8 +386,59 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                 ui.checkbox(&mut editor_state.show_exits, "Exits");
                 ui.checkbox(&mut editor_state.show_walkbehinds, "Walk-behinds");
             });
+
+            // Play button in the menu bar for quick access.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("\u{25B6} Play").clicked() {
+                    spawn_play(editor_state);
+                }
+            });
         });
     });
+
+    // --- Bottom tabs (Task 16) ---
+    egui::TopBottomPanel::bottom("bottom_tabs")
+        .default_height(200.0)
+        .resizable(true)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut editor_state.active_tab,
+                    BottomTab::Console,
+                    "Console",
+                );
+                ui.selectable_value(
+                    &mut editor_state.active_tab,
+                    BottomTab::AssetBrowser,
+                    "Assets",
+                );
+                ui.selectable_value(
+                    &mut editor_state.active_tab,
+                    BottomTab::AnimationPreview,
+                    "Animation",
+                );
+                ui.selectable_value(
+                    &mut editor_state.active_tab,
+                    BottomTab::DialogGraph,
+                    "Dialog Graph",
+                );
+            });
+            ui.separator();
+            match editor_state.active_tab {
+                BottomTab::Console => {
+                    virelai_editor::panels::console_tab::show_console_tab(ui, editor_state);
+                }
+                BottomTab::AssetBrowser => {
+                    virelai_editor::panels::asset_browser::show_asset_browser(ui, editor_state);
+                }
+                BottomTab::AnimationPreview => {
+                    virelai_editor::panels::anim_preview::show_anim_preview(ui, editor_state);
+                }
+                BottomTab::DialogGraph => {
+                    virelai_editor::panels::dialog_graph::show_dialog_graph(ui, editor_state);
+                }
+            }
+        });
 
     // Left panel: scene tree.
     virelai_editor::panels::scene_tree::show_scene_tree(ctx, editor_state);
@@ -353,6 +449,358 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     egui::CentralPanel::default().show(ctx, |ui| {
         render_viewport(ui, editor_state);
     });
+
+    // --- Modal dialogs (Task 17) ---
+    show_new_room_dialog(ctx, editor_state);
+    show_open_room_dialog(ctx, editor_state);
+    show_save_as_dialog(ctx, editor_state);
+    show_unsaved_changes_dialog(ctx, editor_state);
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts (Task 17)
+// ---------------------------------------------------------------------------
+
+fn handle_keyboard_shortcuts(ctx: &egui::Context, state: &mut EditorState) {
+    ctx.input(|i| {
+        // Ctrl+S: save.
+        if i.modifiers.ctrl && i.key_pressed(egui::Key::S) {
+            save_current_room(state);
+        }
+        // Ctrl+Z: undo.
+        if i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z) {
+            do_undo(state);
+        }
+        // Ctrl+Y: redo.
+        if i.modifiers.ctrl && i.key_pressed(egui::Key::Y) {
+            do_redo(state);
+        }
+        // Delete: delete selected entity.
+        if i.key_pressed(egui::Key::Delete) {
+            delete_selected_entity(state);
+        }
+        // Escape: cancel current drawing / switch to Select mode.
+        if i.key_pressed(egui::Key::Escape) {
+            state.mode = EditMode::Select;
+            state.drawing_rect = None;
+            state.drawing_polygon.clear();
+        }
+    });
+}
+
+fn do_undo(state: &mut EditorState) {
+    if let Some(room) = &mut state.current_room {
+        if virelai_editor::undo::UndoHistory::undo(&mut state.undo_history, room) {
+            state.dirty = true;
+        }
+    }
+}
+
+fn do_redo(state: &mut EditorState) {
+    if let Some(room) = &mut state.current_room {
+        if virelai_editor::undo::UndoHistory::redo(&mut state.undo_history, room) {
+            state.dirty = true;
+        }
+    }
+}
+
+fn delete_selected_entity(state: &mut EditorState) {
+    let selected = match state.selected_entity.take() {
+        Some(s) => s,
+        None => return,
+    };
+
+    let room = match state.current_room.as_mut() {
+        Some(r) => r,
+        None => return,
+    };
+
+    match &selected {
+        SelectedEntity::Hotspot(id) => {
+            if let Some(idx) = room.hotspots.iter().position(|h| h.id == *id) {
+                let hotspot = room.hotspots[idx].clone();
+                let cmd = EditCommand::DeleteHotspot {
+                    index: idx,
+                    hotspot,
+                };
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+                state.dirty = true;
+            }
+        }
+        SelectedEntity::Exit(id) => {
+            if let Some(idx) = room.exits.iter().position(|e| e.id == *id) {
+                let exit = room.exits[idx].clone();
+                let cmd = EditCommand::DeleteExit { index: idx, exit };
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+                state.dirty = true;
+            }
+        }
+        SelectedEntity::WalkArea(id) => {
+            if let Some(idx) = room.walk_areas.iter().position(|w| w.id == *id) {
+                let walk_area = room.walk_areas[idx].clone();
+                let cmd = EditCommand::DeleteWalkArea {
+                    index: idx,
+                    walk_area,
+                };
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+                state.dirty = true;
+            }
+        }
+        SelectedEntity::Walkbehind(image) => {
+            if let Some(wb) = room.walkbehinds.iter().find(|w| w.image == *image) {
+                let walkbehind = wb.clone();
+                let cmd = EditCommand::DeleteWalkbehind {
+                    id: image.clone(),
+                    walkbehind,
+                };
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+                state.dirty = true;
+            }
+        }
+        SelectedEntity::Layer(idx) => {
+            if *idx < room.layers.len() {
+                let layer = room.layers[*idx].clone();
+                let cmd = EditCommand::DeleteLayer {
+                    index: *idx,
+                    layer,
+                };
+                UndoHistory::apply(&mut state.undo_history, cmd, room);
+                state.dirty = true;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Save/Load helpers (Task 17)
+// ---------------------------------------------------------------------------
+
+fn save_current_room(state: &mut EditorState) {
+    if let (Some(room), Some(path)) = (&state.current_room, &state.current_room_path) {
+        match virelai_editor::io::save_room(room, path) {
+            Ok(()) => {
+                state.dirty = false;
+                log::info!("Saved room to {}", path.display());
+            }
+            Err(e) => {
+                log::error!("Save failed: {e}");
+            }
+        }
+    }
+}
+
+fn spawn_play(state: &EditorState) {
+    let project_path = state
+        .project_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| ".".to_string());
+
+    let result = std::process::Command::new("cargo")
+        .args([
+            "run",
+            "-p",
+            "virelai",
+            "--",
+            "run",
+            "--project",
+            &project_path,
+        ])
+        .spawn();
+
+    match result {
+        Ok(_) => log::info!("Launched game process"),
+        Err(e) => log::error!("Failed to launch game: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Modal dialogs (Task 17)
+// ---------------------------------------------------------------------------
+
+fn show_new_room_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_new_room_dialog {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("New Room")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Room ID:");
+                ui.text_edit_singleline(&mut state.new_room_id_input);
+            });
+            ui.horizontal(|ui| {
+                let id = state.new_room_id_input.trim().to_string();
+                let enabled = !id.is_empty();
+                if ui.add_enabled(enabled, egui::Button::new("Create")).clicked() {
+                    let room = virelai_editor::io::new_room(&id);
+                    // If we have a rooms_dir, set the path automatically.
+                    let path = state
+                        .rooms_dir
+                        .as_ref()
+                        .map(|dir| dir.join(format!("{id}.ron")));
+                    state.current_room = Some(room);
+                    state.current_room_path = path;
+                    state.dirty = true;
+                    state.selected_entity = None;
+                    state.undo_history = virelai_editor::undo::UndoHistory::new();
+                    state.show_new_room_dialog = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    state.show_new_room_dialog = false;
+                }
+            });
+        });
+
+    if !open {
+        state.show_new_room_dialog = false;
+    }
+}
+
+fn show_open_room_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_open_room_dialog {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("Open Room")
+        .collapsible(false)
+        .resizable(true)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let rooms: Vec<(usize, String)> = state
+                .asset_entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.asset_type == virelai_asset::catalog::AssetType::Room)
+                .map(|(i, e)| (i, e.relative_path.clone()))
+                .collect();
+
+            if rooms.is_empty() {
+                ui.label("No room files found in project.");
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (idx, rel_path) in &rooms {
+                            if ui.selectable_label(false, rel_path).clicked() {
+                                let entry = state.asset_entries[*idx].clone();
+                                match virelai_editor::io::load_room(&entry.path) {
+                                    Ok(room) => {
+                                        state.current_room = Some(room);
+                                        state.current_room_path = Some(entry.path);
+                                        state.dirty = false;
+                                        state.selected_entity = None;
+                                        state.undo_history =
+                                            virelai_editor::undo::UndoHistory::new();
+                                        state.show_open_room_dialog = false;
+                                    }
+                                    Err(e) => {
+                                        log::error!("Failed to load room: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    });
+            }
+
+            if ui.button("Cancel").clicked() {
+                state.show_open_room_dialog = false;
+            }
+        });
+
+    if !open {
+        state.show_open_room_dialog = false;
+    }
+}
+
+fn show_save_as_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_save_as_dialog {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("Save As")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Filename:");
+                ui.text_edit_singleline(&mut state.save_as_input);
+            });
+            ui.horizontal(|ui| {
+                let filename = state.save_as_input.trim().to_string();
+                let enabled = !filename.is_empty() && state.current_room.is_some();
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Save"))
+                    .clicked()
+                {
+                    if let Some(room) = &state.current_room {
+                        let path = state
+                            .rooms_dir
+                            .as_ref()
+                            .map(|dir| dir.join(&filename))
+                            .unwrap_or_else(|| std::path::PathBuf::from(&filename));
+                        match virelai_editor::io::save_room(room, &path) {
+                            Ok(()) => {
+                                state.current_room_path = Some(path.clone());
+                                state.dirty = false;
+                                log::info!("Saved room to {}", path.display());
+                            }
+                            Err(e) => {
+                                log::error!("Save As failed: {e}");
+                            }
+                        }
+                    }
+                    state.show_save_as_dialog = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    state.show_save_as_dialog = false;
+                }
+            });
+        });
+
+    if !open {
+        state.show_save_as_dialog = false;
+    }
+}
+
+fn show_unsaved_changes_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_unsaved_changes_dialog {
+        return;
+    }
+
+    egui::Window::new("Unsaved Changes")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label("You have unsaved changes. What would you like to do?");
+            ui.horizontal(|ui| {
+                if ui.button("Save & Close").clicked() {
+                    save_current_room(state);
+                    state.show_unsaved_changes_dialog = false;
+                    if state.pending_close {
+                        std::process::exit(0);
+                    }
+                }
+                if ui.button("Discard & Close").clicked() {
+                    state.show_unsaved_changes_dialog = false;
+                    if state.pending_close {
+                        std::process::exit(0);
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    state.show_unsaved_changes_dialog = false;
+                    state.pending_close = false;
+                }
+            });
+        });
 }
 
 /// Render the viewport area with room background, pan, and zoom.
