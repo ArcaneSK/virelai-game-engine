@@ -55,6 +55,14 @@ enum Commands {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Create a new game project
+    New {
+        /// Project name
+        name: String,
+        /// Project template (reserved for future use)
+        #[arg(long)]
+        template: Option<String>,
+    },
 }
 
 use std::sync::mpsc;
@@ -3473,8 +3481,32 @@ fn main() {
         Some(Commands::Run { project, release }) => {
             run_game(project, release);
         }
+        Some(Commands::New { name, template: _ }) => {
+            run_new(&name);
+        }
         None => {
             run_game(None, false);
+        }
+    }
+}
+
+fn run_new(name: &str) {
+    use virelai_project::recent_projects::RecentProjectsList;
+
+    let parent_dir = std::env::current_dir().unwrap();
+    match virelai_project::scaffold::scaffold_project(name, &parent_dir) {
+        Ok(path) => {
+            let path_str = path.to_string_lossy().to_string();
+            let mut recent = RecentProjectsList::load();
+            recent.add(name, &path_str);
+            if let Err(e) = recent.save() {
+                log::warn!("Failed to save recent projects: {e}");
+            }
+            println!("Created project '{}' at {}", name, path_str);
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
         }
     }
 }
