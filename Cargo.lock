@@ -4029,6 +4029,7 @@ dependencies = [
  "pretty_assertions",
  "ron",
  "serde",
+ "toml",
  "virelai_anim",
  "virelai_asset",
  "virelai_core",

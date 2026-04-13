@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
-use virelai_asset::catalog::AssetType;
+use virelai_asset::catalog::{AssetEntry, AssetType};
 use virelai_core::Vector2;
+use virelai_dialog::dialog::DialogFile;
 use virelai_scene::room::RoomDef;
 
 use crate::undo::UndoHistory;
@@ -98,8 +99,26 @@ pub struct EditorState {
 
     // Dialog graph
     pub dialog_graph_path: Option<String>,
+    pub dialog_graph_input: String,
+    pub dialog_graph_file: Option<DialogFile>,
     pub dialog_graph_offset: Vector2,
     pub dialog_graph_zoom: f32,
+
+    // Asset catalog (populated at startup or on project load)
+    pub asset_entries: Vec<AssetEntry>,
+
+    // Project path (used for play button, save/load)
+    pub project_path: Option<PathBuf>,
+    pub rooms_dir: Option<PathBuf>,
+
+    // Menu dialogs
+    pub show_new_room_dialog: bool,
+    pub new_room_id_input: String,
+    pub show_open_room_dialog: bool,
+    pub show_save_as_dialog: bool,
+    pub save_as_input: String,
+    pub show_unsaved_changes_dialog: bool,
+    pub pending_close: bool,
 }
 
 impl Default for EditorState {
@@ -137,8 +156,20 @@ impl Default for EditorState {
             console_output: Vec::new(),
             viewport_rect: None,
             dialog_graph_path: None,
+            dialog_graph_input: String::new(),
+            dialog_graph_file: None,
             dialog_graph_offset: Vector2::ZERO,
             dialog_graph_zoom: 1.0,
+            asset_entries: Vec::new(),
+            project_path: None,
+            rooms_dir: None,
+            show_new_room_dialog: false,
+            new_room_id_input: String::new(),
+            show_open_room_dialog: false,
+            show_save_as_dialog: false,
+            save_as_input: String::new(),
+            show_unsaved_changes_dialog: false,
+            pending_close: false,
         }
     }
 }
