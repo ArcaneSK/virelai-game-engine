@@ -27,6 +27,7 @@ pub enum ReloadedAssetType {
     Room,
     Dialog,
     Item,
+    Script,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,10 @@ pub enum EngineEvent {
     AIGenerationStarted { node_id: String },
     /// AI dialog generation failed (timeout, constraint violation, network error).
     AIGenerationFailed { node_id: String, reason: String },
+    /// A room was entered (fired after new room is set up).
+    RoomEntered { room_id: String },
+    /// A room was exited (fired before transition begins).
+    RoomExited { room_id: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,15 +112,26 @@ impl EventBus {
         self.queue.push_back(event);
     }
 
-    pub fn dispatch(&mut self) {
-        let events: Vec<EngineEvent> = self.queue.drain(..).collect();
-        for event in &events {
-            for handler in self.handlers.iter_mut() {
-                let result = (handler.callback)(event);
-                if result == EventResult::Consumed {
-                    break;
-                }
+    /// Drain the event queue, returning all pending events without dispatching.
+    /// The caller is responsible for dispatching each event via dispatch_to_handlers().
+    pub fn dispatch_iter(&mut self) -> Vec<EngineEvent> {
+        self.queue.drain(..).collect()
+    }
+
+    /// Dispatch a single event to all registered handlers (respecting priority and consumption).
+    pub fn dispatch_to_handlers(&mut self, event: &EngineEvent) {
+        for handler in self.handlers.iter_mut() {
+            let result = (handler.callback)(event);
+            if result == EventResult::Consumed {
+                break;
             }
+        }
+    }
+
+    pub fn dispatch(&mut self) {
+        let events = self.dispatch_iter();
+        for event in &events {
+            self.dispatch_to_handlers(event);
         }
     }
 }
@@ -123,5 +139,66 @@ impl EventBus {
 impl Default for EventBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_iter_drains_queue() {
+        let mut bus = EventBus::new();
+        bus.emit(EngineEvent::FlagChanged { key: "a".into(), value: true });
+        bus.emit(EngineEvent::FlagChanged { key: "b".into(), value: false });
+        let events = bus.dispatch_iter();
+        assert_eq!(events.len(), 2);
+        // Queue should be empty after drain
+        let events2 = bus.dispatch_iter();
+        assert_eq!(events2.len(), 0);
+    }
+
+    #[test]
+    fn dispatch_to_handlers_runs_handlers() {
+        let mut bus = EventBus::new();
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired_clone = fired.clone();
+        bus.subscribe(EventPriority::System, move |_event| {
+            fired_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            EventResult::Continue
+        });
+        let event = EngineEvent::FlagChanged { key: "test".into(), value: true };
+        bus.dispatch_to_handlers(&event);
+        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dispatch_to_handlers_respects_consumption() {
+        let mut bus = EventBus::new();
+        let second_fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_clone = second_fired.clone();
+        bus.subscribe(EventPriority::System, |_| EventResult::Consumed);
+        bus.subscribe(EventPriority::Plugin, move |_| {
+            second_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+            EventResult::Continue
+        });
+        let event = EngineEvent::FlagChanged { key: "x".into(), value: true };
+        bus.dispatch_to_handlers(&event);
+        assert!(!second_fired.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dispatch_backward_compat() {
+        let mut bus = EventBus::new();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count_clone = count.clone();
+        bus.subscribe(EventPriority::System, move |_| {
+            count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            EventResult::Continue
+        });
+        bus.emit(EngineEvent::FlagChanged { key: "a".into(), value: true });
+        bus.emit(EngineEvent::FlagChanged { key: "b".into(), value: false });
+        bus.dispatch(); // old API still works
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }
