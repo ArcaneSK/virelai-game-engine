@@ -214,12 +214,11 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
         ui.horizontal(|ui| {
             ui.label(key);
             let mut v = val;
-            if ui.text_edit_singleline(&mut v).lost_focus() {
-                if v != new_actions[key] {
+            if ui.text_edit_singleline(&mut v).lost_focus()
+                && v != new_actions[key] {
                     new_actions.insert(key.clone(), v);
                     actions_changed = true;
                 }
-            }
             if ui.small_button("x").clicked() {
                 to_remove = Some(key.clone());
                 actions_changed = true;

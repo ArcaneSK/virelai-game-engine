@@ -138,6 +138,12 @@ pub struct UndoHistory {
     redo_stack: Vec<EditCommand>,
 }
 
+impl Default for UndoHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UndoHistory {
     pub fn new() -> Self {
         Self {
@@ -672,17 +678,14 @@ fn set_optional_string_field(
     field: &str,
     value: &Option<String>,
 ) {
-    match entity {
-        SelectedEntity::Hotspot(id) => {
-            if let Some(h) = room.hotspots.iter_mut().find(|h| h.id == *id) {
-                match field {
-                    "dialog_ref" => h.dialog_ref = value.clone(),
-                    "pickup_item" => h.pickup_item = value.clone(),
-                    _ => {}
-                }
+    if let SelectedEntity::Hotspot(id) = entity {
+        if let Some(h) = room.hotspots.iter_mut().find(|h| h.id == *id) {
+            match field {
+                "dialog_ref" => h.dialog_ref = value.clone(),
+                "pickup_item" => h.pickup_item = value.clone(),
+                _ => {}
             }
         }
-        _ => {}
     }
 }
 
