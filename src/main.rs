@@ -126,6 +126,7 @@ const COMMON_RESOLUTIONS: [(u32, u32); 5] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InteractionMode {
+    Splash,
     Explore,
     VerbCoin,
     InventoryPanel,
@@ -133,6 +134,9 @@ enum InteractionMode {
     ShowText,
     OptionsMenu,
 }
+
+/// Duration in seconds to show the splash screen.
+const SPLASH_DURATION: f32 = 2.0;
 
 /// Tracks verb state and coin menu.
 struct VerbState {
@@ -219,6 +223,7 @@ struct App {
     input: InputState,
     event_bus: EventBus,
     should_quit: bool,
+    splash_timer: f32,
 
     // Scene
     scene_manager: SceneManager,
@@ -389,6 +394,7 @@ impl App {
             input: InputState::new(),
             event_bus,
             should_quit: false,
+            splash_timer: 0.0,
             scene_manager,
             audio_engine,
             flags: FlagStore::new(),
@@ -399,7 +405,7 @@ impl App {
             player_pos,
             anim_state,
             sprite_sheet,
-            mode: InteractionMode::Explore,
+            mode: InteractionMode::Splash,
             verb_state: VerbState::new(),
             dialog_engine,
             dialog_state: None,
@@ -2061,6 +2067,42 @@ impl ApplicationHandler for App {
                     self.perf_stats.update(dt, draw_calls, texture_count);
                 }
 
+                // -- Splash screen --
+                if self.mode == InteractionMode::Splash {
+                    self.splash_timer += dt;
+                    if self.splash_timer >= SPLASH_DURATION {
+                        self.mode = InteractionMode::Explore;
+                    }
+                    // Render splash: black background with teal "VIRELAI" text centered
+                    if let (Some(renderer), Some(_)) = (&mut self.renderer, &self.bitmap_font) {
+                        renderer.set_clear_color(Color::VIRELAI_BG);
+                        let font = self.bitmap_font.as_ref().unwrap();
+                        let viewport = self.camera.viewport_size();
+                        let title = "V I R E L A I";
+                        let scale = 4.0;
+                        let (tw, th) = font.measure_text(title, scale);
+                        let x = (viewport.x - tw) / 2.0;
+                        let y = (viewport.y - th) / 2.0;
+                        font.draw_text(renderer, title, Vector2::new(x, y), Color::VIRELAI_TEAL, scale, 0.0, 0.0);
+
+                        let subtitle = "Adventure Game Engine";
+                        let sub_scale = 2.0;
+                        let (sw, _) = font.measure_text(subtitle, sub_scale);
+                        let sx = (viewport.x - sw) / 2.0;
+                        let sy = y + th + 20.0;
+                        font.draw_text(renderer, subtitle, Vector2::new(sx, sy), Color::WHITE, sub_scale, 1.0, 0.0);
+
+                        if let Err(e) = renderer.render(&self.camera) {
+                            log::error!("Splash render error: {e}");
+                        }
+                    }
+                    self.input.end_frame();
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+
                 // -- Hot reload polling --
                 if let Some(ref mut watcher) = self.watcher {
                     let changes = watcher.poll();
@@ -2274,6 +2316,7 @@ impl ApplicationHandler for App {
 
                 // -- Input handling by mode --
                 match self.mode {
+                    InteractionMode::Splash => {} // handled above with early return
                     InteractionMode::Explore => {
                         // Left click
                         if self.input.is_mouse_pressed(MouseButton::Left) {

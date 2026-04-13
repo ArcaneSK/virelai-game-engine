@@ -68,6 +68,11 @@ impl Color {
     pub const BLACK: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
     pub const TRANSPARENT: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
+    /// Virelai brand teal — primary engine accent color.
+    pub const VIRELAI_TEAL: Self = Self { r: 0.165, g: 0.678, b: 0.678, a: 1.0 }; // #2AADAD
+    /// Virelai brand background — dark black.
+    pub const VIRELAI_BG: Self = Self { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+
     pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }

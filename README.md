@@ -1,6 +1,14 @@
-# Virelai Engine
+<p align="center">
+  <img src="assets/branding/virelai-logo.png" alt="Virelai Engine" width="256">
+</p>
 
-A modern 2D adventure game engine built in Rust, designed for creating classic point-and-click adventure games in the style of LucasArts and Sierra.
+<h1 align="center">Virelai Engine</h1>
+
+<p align="center">
+  A modern 2D adventure game engine built in Rust, inspired by classic point-and-click adventure games. Virelai blends traditional authored storytelling with AI-powered dialog, letting characters respond dynamically while staying in character.
+</p>
+
+---
 
 ## Quick Start
 
