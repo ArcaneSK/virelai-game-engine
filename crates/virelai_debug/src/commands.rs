@@ -13,6 +13,8 @@ pub enum ConsoleAction {
     Save { slot: usize },
     Load { slot: usize },
     ToggleOverlay { overlay_type: String },
+    PyEval { code: String },
+    PyExec { code: String },
 }
 
 /// Snapshot of game state for console display commands.
@@ -30,7 +32,7 @@ pub struct ConsoleContext {
 /// List of all known command names (for tab completion and help).
 pub const COMMAND_NAMES: &[&str] = &[
     "help", "flags", "flag", "inventory", "item", "teleport",
-    "room", "hotspots", "stats", "reload", "save", "load", "clear", "overlay",
+    "room", "hotspots", "stats", "reload", "save", "load", "clear", "overlay", "py",
 ];
 
 /// Parse and execute a console command string.
@@ -56,6 +58,7 @@ pub fn execute_command(input: &str, ctx: &ConsoleContext) -> (Vec<String>, Conso
         "load" => cmd_load(&parts[1..]),
         "clear" => (vec![], ConsoleAction::None),
         "overlay" => cmd_overlay(&parts[1..]),
+        "py" => cmd_py(&parts[1..]),
         other => (
             vec![format!("Unknown command: '{}'. Type 'help' for a list.", other)],
             ConsoleAction::None,
@@ -82,6 +85,8 @@ fn cmd_help() -> (Vec<String>, ConsoleAction) {
         "  save <slot>    - Save to slot".to_string(),
         "  load <slot>    - Load from slot".to_string(),
         "  overlay <type> - Toggle overlay layer".to_string(),
+        "  py <expr>      - Evaluate Python expression".to_string(),
+        "  py exec <code> - Execute Python statement(s)".to_string(),
         "  clear          - Clear console output".to_string(),
     ];
     (lines, ConsoleAction::None)
@@ -257,4 +262,36 @@ fn cmd_overlay(args: &[&str]) -> (Vec<String>, ConsoleAction) {
         vec![format!("Toggling overlay: {}", overlay_type)],
         ConsoleAction::ToggleOverlay { overlay_type },
     )
+}
+
+fn cmd_py(args: &[&str]) -> (Vec<String>, ConsoleAction) {
+    if args.is_empty() {
+        return (
+            vec![
+                "Usage: py <expression>     - Evaluate a Python expression".to_string(),
+                "       py exec <statement> - Execute Python statement(s)".to_string(),
+            ],
+            ConsoleAction::None,
+        );
+    }
+
+    if args[0] == "exec" {
+        if args.len() < 2 {
+            return (
+                vec!["Usage: py exec <statement>".to_string()],
+                ConsoleAction::None,
+            );
+        }
+        let code = args[1..].join(" ");
+        (
+            vec![format!("Executing: {}", code)],
+            ConsoleAction::PyExec { code },
+        )
+    } else {
+        let code = args.join(" ");
+        (
+            vec![format!("Evaluating: {}", code)],
+            ConsoleAction::PyEval { code },
+        )
+    }
 }
