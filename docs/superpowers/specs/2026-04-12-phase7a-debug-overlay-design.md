@@ -76,11 +76,11 @@ All sub-toggles default to `true` when overlay is enabled. Individual types can 
 
 ### Line Drawing
 
-The renderer only draws textured quads. Lines are drawn as thin rectangles (2 pixels wide, stretched and rotated). A helper function handles the geometry:
+The renderer only draws axis-aligned textured quads — `DrawCommand` has no rotation support. Lines are drawn as dotted lines: a series of small square quads placed along the path between two points. A helper function handles the geometry:
 
-`draw_line(renderer, from: Vector2, to: Vector2, color_tex: usize, thickness: f32, depth: f32)`
+`draw_dotted_line(renderer, from: Vector2, to: Vector2, tex: usize, dot_size: f32, spacing: f32, depth: f32)`
 
-Calculates the angle between the two points, creates a DrawCommand positioned at the midpoint, sized as (length × thickness), with the appropriate UV mapping. This helper lives in the debug crate (not virelai_render) since it's a debug-specific concern.
+Calculates the direction vector between the two points and places small square quads (e.g. 2x2 pixels) at regular intervals along the line. This trades visual polish for implementation simplicity — acceptable for debug visualization. This helper lives in the debug crate (not virelai_render) since it's a debug-specific concern.
 
 ### Colored Textures
 

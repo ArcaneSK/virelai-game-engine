@@ -223,12 +223,30 @@ WK::Backspace => KeyCode::Backspace,
 
 This is needed for the debug console to handle text deletion. The existing `KeyCode` enum has no `Backspace` variant.
 
-- [ ] **Step 6: Verify and commit**
+- [ ] **Step 6: Add scroll_factor parameter to BitmapFont::draw_text()**
+
+The existing `BitmapFont::draw_text()` hardcodes `scroll_factor: 0.0` on all DrawCommands. World-space overlay labels (hotspot IDs, walk area IDs, player position text) need `scroll_factor: 1.0` to scroll with the camera.
+
+In `crates/virelai_render/src/bitmap_font.rs`, update the signature:
+
+```rust
+// Current:
+pub fn draw_text(&self, renderer: &mut Renderer, text: &str, position: Vector2, color: Color, scale: f32, depth: f32)
+// New:
+pub fn draw_text(&self, renderer: &mut Renderer, text: &str, position: Vector2, color: Color, scale: f32, depth: f32, scroll_factor: f32)
+```
+
+Update the implementation to use the `scroll_factor` parameter on each `DrawCommand` instead of the hardcoded `0.0`.
+
+**Update ALL existing call sites in main.rs** that call `font.draw_text()` to pass the new parameter. Search for all existing calls and add `, 0.0` as the last argument (most existing UI text is screen-space). This includes verb bar labels, inventory text, dialog text, menu text, etc.
+
+- [ ] **Step 7: Verify and commit**
 
 Run: `cargo check --workspace`
 
 ```bash
-git add crates/virelai_render/src/renderer.rs crates/virelai_scene/src/walkgrid.rs \
+git add crates/virelai_render/src/renderer.rs crates/virelai_render/src/bitmap_font.rs \
+    crates/virelai_scene/src/walkgrid.rs \
     crates/virelai_scene/src/hotspot.rs crates/virelai_scene/src/scene_manager.rs \
     crates/virelai_input/src/input_state.rs src/main.rs
 git commit -m "feat: add renderer/scene/input accessors for debug overlay"
@@ -809,6 +827,7 @@ pub struct DebugConsole {
     cursor_timer: f32,
     completions: Vec<String>,
     completion_index: usize,
+    completion_prefix: Option<String>,  // original prefix captured on first Tab press
 }
 
 impl DebugConsole {
@@ -821,12 +840,14 @@ impl DebugConsole {
 
     pub fn push_char(&mut self, ch: char) {
         self.input_buffer.push(ch);
-        self.completions.clear(); // Reset tab completion state on new input
+        self.completions.clear();
+        self.completion_prefix = None; // Reset tab completion state on new input
     }
 
     pub fn backspace(&mut self) {
         self.input_buffer.pop();
         self.completions.clear();
+        self.completion_prefix = None;
     }
 
     /// Take the current input, push it to history, clear input buffer.
@@ -838,6 +859,7 @@ impl DebugConsole {
         }
         self.history_index = None;
         self.completions.clear();
+        self.completion_prefix = None;
         input
     }
 
@@ -868,9 +890,20 @@ impl DebugConsole {
     }
 
     pub fn tab_complete(&mut self, candidates: &[String]) {
-        let prefix = self.input_buffer.trim();
+        // On first Tab press, capture the original prefix before any replacement.
+        // On subsequent Tab presses, reuse the stored prefix so cycling works
+        // correctly (the completed text in input_buffer would be a wrong prefix).
+        let prefix = match &self.completion_prefix {
+            Some(p) => p.clone(),
+            None => {
+                let p = self.input_buffer.trim().to_string();
+                self.completion_prefix = Some(p.clone());
+                p
+            }
+        };
+
         let matches: Vec<&String> = candidates.iter()
-            .filter(|c| c.starts_with(prefix) && c.as_str() != prefix)
+            .filter(|c| c.starts_with(&prefix) && c.as_str() != prefix)
             .collect();
         if matches.is_empty() { return; }
 
@@ -1108,11 +1141,11 @@ pub fn draw_hotspot_overlay(
             depth,
             scroll_factor: 1.0,
         });
-        // ID label
+        // ID label (world-space, scrolls with camera)
         font.draw_text(
             renderer, id,
             Vector2::new(region.x + 2.0, region.y + 2.0),
-            virelai_core::Color::WHITE, 1.0, depth + 1.0,
+            virelai_core::Color::WHITE, 1.0, depth + 1.0, 1.0,
         );
         // Walk-to dot
         if let Some(wt) = walk_to {
@@ -1207,12 +1240,12 @@ pub fn draw_walkarea_overlay(
                 line_tex, 2.0, 4.0, depth,
             );
         }
-        // Label at first vertex
+        // Label at first vertex (world-space, scrolls with camera)
         if let Some(&(px, py)) = polygon.first() {
             font.draw_text(
                 renderer, id,
                 Vector2::new(px + 4.0, py - 12.0),
-                virelai_core::Color::WHITE, 1.0, depth + 1.0,
+                virelai_core::Color::WHITE, 1.0, depth + 1.0, 1.0,
             );
         }
     }
@@ -1240,11 +1273,12 @@ pub fn draw_exit_overlay(
             depth,
             scroll_factor: 1.0,
         });
+        // Exit label (world-space, scrolls with camera)
         font.draw_text(
             renderer,
             &format!("-> {}", target_room),
             Vector2::new(region.x + 2.0, region.y + 2.0),
-            virelai_core::Color::WHITE, 1.0, depth + 1.0,
+            virelai_core::Color::WHITE, 1.0, depth + 1.0, 1.0,
         );
     }
 }
@@ -1260,10 +1294,11 @@ pub fn draw_player_info(
     depth: f32,
 ) {
     let text = format!("({:.0}, {:.0})", player_pos.x, player_pos.y);
+    // World-space, scrolls with camera
     font.draw_text(
         renderer, &text,
         Vector2::new(player_pos.x - 20.0, player_pos.y - 16.0),
-        virelai_core::Color::WHITE, 1.0, depth,
+        virelai_core::Color::WHITE, 1.0, depth, 1.0,
     );
 }
 ```
@@ -1301,16 +1336,16 @@ pub fn draw_perf_stats(
         scroll_factor: 0.0,
     });
 
-    // Text
+    // Text (screen-space, does not scroll)
     font.draw_text(
         renderer, &text,
         Vector2::new(x + padding, y + padding),
-        virelai_core::Color::WHITE, scale, depth + 1.0,
+        virelai_core::Color::WHITE, scale, depth + 1.0, 0.0,
     );
 }
 ```
 
-Note: `draw_perf_stats` uses `scroll_factor: 0.0` so it stays fixed on screen. All other overlay render functions use `scroll_factor: 1.0` because they render in world space.
+Note: `draw_perf_stats` uses `scroll_factor: 0.0` on both the background DrawCommand and the text so it stays fixed on screen. All other overlay render functions use `scroll_factor: 1.0` because they render in world space.
 
 - [ ] **Step 7: Verify and commit**
 
@@ -1373,20 +1408,21 @@ pub fn draw_console(
 
     for (i, line) in lines[start..].iter().enumerate() {
         let y = console_y + padding + i as f32 * line_height;
+        // Screen-space, does not scroll
         font.draw_text(
             renderer, line,
             Vector2::new(padding, y),
-            Color::WHITE, font_scale, depth + 1.0,
+            Color::WHITE, font_scale, depth + 1.0, 0.0,
         );
     }
 
-    // Input line with prompt
+    // Input line with prompt (screen-space, does not scroll)
     let cursor_char = if console.cursor_visible() { "_" } else { " " };
     let input_text = format!("> {}{}", console.input_buffer(), cursor_char);
     font.draw_text(
         renderer, &input_text,
         Vector2::new(padding, input_y),
-        Color::WHITE, font_scale, depth + 1.0,
+        Color::WHITE, font_scale, depth + 1.0, 0.0,
     );
 }
 ```
