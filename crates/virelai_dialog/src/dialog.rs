@@ -21,6 +21,10 @@ pub struct DialogChoice {
     pub next: String,
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Localization key for looking up translated choice text.
+    /// Falls back to inline `text` if missing or no translation found.
+    #[serde(default)]
+    pub text_key: Option<String>,
 }
 
 fn default_enabled() -> bool { true }
@@ -47,6 +51,10 @@ pub struct DialogNode {
     /// When false on an Ai node, AI is skipped and fallback is used. Default true.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// Localization key for looking up translated text in a StringTable.
+    /// When set, the engine looks up this key first; falls back to inline `text`.
+    #[serde(default)]
+    pub text_key: Option<String>,
 }
 
 /// Character AI profile for AI-powered dialog generation.

@@ -378,3 +378,52 @@ text = "Goodbye"
     state.advance(0, &engine); // end -> finished
     assert!(state.finished);
 }
+
+#[test]
+fn parse_dialog_node_with_text_key() {
+    let toml_str = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Welcome!"
+text_key = "dialog.innkeeper.greeting"
+next = "farewell"
+
+[[nodes]]
+id = "farewell"
+type = "say"
+text = "Goodbye."
+"#;
+    let dialog = DialogFile::from_toml(toml_str).unwrap();
+    assert_eq!(dialog.nodes[0].text_key, Some("dialog.innkeeper.greeting".to_string()));
+    assert_eq!(dialog.nodes[1].text_key, None);
+}
+
+#[test]
+fn parse_dialog_choice_with_text_key() {
+    let toml_str = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "ask"
+type = "choice"
+text = "What would you like?"
+
+[[nodes.choices]]
+text = "A room"
+text_key = "dialog.innkeeper.choice_room"
+next = "room"
+
+[[nodes.choices]]
+text = "A drink"
+next = "drink"
+"#;
+    let dialog = DialogFile::from_toml(toml_str).unwrap();
+    let choices = &dialog.nodes[0].choices;
+    assert_eq!(choices[0].text_key, Some("dialog.innkeeper.choice_room".to_string()));
+    assert_eq!(choices[1].text_key, None);
+}
