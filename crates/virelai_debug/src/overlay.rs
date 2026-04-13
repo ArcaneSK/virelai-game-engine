@@ -110,3 +110,192 @@ pub fn draw_dotted_line(
         t += spacing;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Overlay render functions
+// ---------------------------------------------------------------------------
+
+/// Draw semi-transparent green rects over hotspot regions, ID text labels,
+/// and yellow dots at walk-to positions.
+pub fn draw_hotspot_overlay(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    hotspots: &[(Rect, String, Option<Vector2>)],
+    hotspot_tex: usize,
+    walk_to_tex: usize,
+    depth: f32,
+) {
+    for (region, id, walk_to) in hotspots {
+        // Green semi-transparent rect
+        renderer.draw(DrawCommand {
+            texture_index: hotspot_tex,
+            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            position: Vector2::new(region.x, region.y),
+            size: Vector2::new(region.width, region.height),
+            depth,
+            scroll_factor: 1.0,
+        });
+        // ID label (world-space, scrolls with camera)
+        font.draw_text(
+            renderer, id,
+            Vector2::new(region.x + 2.0, region.y + 2.0),
+            Color::WHITE, 1.0, depth + 1.0, 1.0,
+        );
+        // Walk-to dot
+        if let Some(wt) = walk_to {
+            renderer.draw(DrawCommand {
+                texture_index: walk_to_tex,
+                src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                position: Vector2::new(wt.x - 3.0, wt.y - 3.0),
+                size: Vector2::new(6.0, 6.0),
+                depth: depth + 0.5,
+                scroll_factor: 1.0,
+            });
+        }
+    }
+}
+
+/// Draw blue dots for walkable cells and red dots for blocked cells.
+pub fn draw_walkgrid_overlay(
+    renderer: &mut Renderer,
+    grid_width: usize,
+    grid_height: usize,
+    cell_size: f32,
+    origin: Vector2,
+    walkable: &[bool],
+    walkable_tex: usize,
+    blocked_tex: usize,
+    depth: f32,
+) {
+    // Skip cells if grid is large to limit draw calls
+    let skip = if grid_width * grid_height > 5000 { 2 } else { 1 };
+    let dot_size = 3.0;
+    for gy in (0..grid_height).step_by(skip) {
+        for gx in (0..grid_width).step_by(skip) {
+            let is_walkable = walkable.get(gy * grid_width + gx).copied().unwrap_or(false);
+            let tex = if is_walkable { walkable_tex } else { blocked_tex };
+            let cx = origin.x + (gx as f32 + 0.5) * cell_size;
+            let cy = origin.y + (gy as f32 + 0.5) * cell_size;
+            renderer.draw(DrawCommand {
+                texture_index: tex,
+                src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                position: Vector2::new(cx - dot_size * 0.5, cy - dot_size * 0.5),
+                size: Vector2::new(dot_size, dot_size),
+                depth,
+                scroll_factor: 1.0,
+            });
+        }
+    }
+}
+
+/// Draw cyan dotted polygon edges for walk areas with area ID labels.
+pub fn draw_walkarea_overlay(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    walk_areas: &[(String, Vec<(f32, f32)>)],
+    line_tex: usize,
+    depth: f32,
+) {
+    for (id, polygon) in walk_areas {
+        if polygon.len() < 2 { continue; }
+        // Draw edges
+        for i in 0..polygon.len() {
+            let (ax, ay) = polygon[i];
+            let (bx, by) = polygon[(i + 1) % polygon.len()];
+            draw_dotted_line(
+                renderer,
+                Vector2::new(ax, ay),
+                Vector2::new(bx, by),
+                line_tex, 2.0, 4.0, depth,
+            );
+        }
+        // Label at first vertex (world-space, scrolls with camera)
+        if let Some(&(px, py)) = polygon.first() {
+            font.draw_text(
+                renderer, id,
+                Vector2::new(px + 4.0, py - 12.0),
+                Color::WHITE, 1.0, depth + 1.0, 1.0,
+            );
+        }
+    }
+}
+
+/// Draw orange semi-transparent rects over exit zones with target room labels.
+pub fn draw_exit_overlay(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    exits: &[(Rect, String)],
+    exit_tex: usize,
+    depth: f32,
+) {
+    for (region, target_room) in exits {
+        renderer.draw(DrawCommand {
+            texture_index: exit_tex,
+            src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            position: Vector2::new(region.x, region.y),
+            size: Vector2::new(region.width, region.height),
+            depth,
+            scroll_factor: 1.0,
+        });
+        // Exit label (world-space, scrolls with camera)
+        font.draw_text(
+            renderer,
+            &format!("-> {}", target_room),
+            Vector2::new(region.x + 2.0, region.y + 2.0),
+            Color::WHITE, 1.0, depth + 1.0, 1.0,
+        );
+    }
+}
+
+/// Draw player position text near the player (world-space).
+pub fn draw_player_info(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    player_pos: Vector2,
+    depth: f32,
+) {
+    let text = format!("({:.0}, {:.0})", player_pos.x, player_pos.y);
+    // World-space, scrolls with camera
+    font.draw_text(
+        renderer, &text,
+        Vector2::new(player_pos.x - 20.0, player_pos.y - 16.0),
+        Color::WHITE, 1.0, depth, 1.0,
+    );
+}
+
+/// Draw FPS/frame/draws/textures text in top-right with dark background (screen-space).
+pub fn draw_perf_stats(
+    renderer: &mut Renderer,
+    font: &BitmapFont,
+    stats: &crate::perf::PerfStats,
+    bg_tex: usize,
+    screen_width: f32,
+    depth: f32,
+) {
+    let line1 = format!("FPS: {:.1}  Frame: {:.1}ms", stats.fps, stats.frame_time_ms);
+    let line2 = format!("Draws: {}  Textures: {}", stats.draw_calls, stats.texture_count);
+    let text = format!("{}\n{}", line1, line2);
+
+    let scale = 1.5;
+    let (tw, th) = font.measure_text(&text, scale);
+    let padding = 6.0;
+    let x = screen_width - tw - padding * 2.0 - 10.0;
+    let y = 10.0;
+
+    // Background rect
+    renderer.draw(DrawCommand {
+        texture_index: bg_tex,
+        src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        position: Vector2::new(x, y),
+        size: Vector2::new(tw + padding * 2.0, th + padding * 2.0),
+        depth,
+        scroll_factor: 0.0,
+    });
+
+    // Text (screen-space, does not scroll)
+    font.draw_text(
+        renderer, &text,
+        Vector2::new(x + padding, y + padding),
+        Color::WHITE, scale, depth + 1.0, 0.0,
+    );
+}
