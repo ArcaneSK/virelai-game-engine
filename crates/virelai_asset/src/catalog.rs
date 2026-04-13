@@ -8,6 +8,7 @@ pub enum AssetType {
     Item,
     Texture,
     Audio,
+    Script,
 }
 
 /// A single asset entry in the catalog.
@@ -21,6 +22,18 @@ pub struct AssetEntry {
     pub asset_type: AssetType,
 }
 
+/// All directory paths needed for asset scanning.
+/// Used by scan() and rescan() instead of positional parameters.
+pub struct ScanDirs {
+    pub project_root: PathBuf,
+    pub rooms: PathBuf,
+    pub dialogs: PathBuf,
+    pub items: PathBuf,
+    pub art: PathBuf,
+    pub audio: PathBuf,
+    pub scripts: PathBuf,
+}
+
 /// In-memory catalog of all project assets, organized by type.
 pub struct AssetCatalog {
     entries: Vec<AssetEntry>,
@@ -28,39 +41,26 @@ pub struct AssetCatalog {
 
 impl AssetCatalog {
     /// Scan project directories and classify files by extension and location.
-    pub fn scan(
-        project_root: &Path,
-        rooms_dir: &Path,
-        dialogs_dir: &Path,
-        items_dir: &Path,
-        art_dir: &Path,
-        audio_dir: &Path,
-    ) -> Self {
+    pub fn scan(dirs: &ScanDirs) -> Self {
         let mut entries = Vec::new();
-        Self::scan_dir(project_root, rooms_dir, "ron", AssetType::Room, &mut entries);
-        Self::scan_dir(project_root, dialogs_dir, "toml", AssetType::Dialog, &mut entries);
-        Self::scan_dir(project_root, items_dir, "toml", AssetType::Item, &mut entries);
-        Self::scan_dir(project_root, art_dir, "png", AssetType::Texture, &mut entries);
-        Self::scan_dir(project_root, audio_dir, "ogg", AssetType::Audio, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.rooms, "ron", AssetType::Room, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.dialogs, "toml", AssetType::Dialog, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.items, "toml", AssetType::Item, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.art, "png", AssetType::Texture, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.audio, "ogg", AssetType::Audio, &mut entries);
+        Self::scan_dir(&dirs.project_root, &dirs.scripts, "py", AssetType::Script, &mut entries);
         Self { entries }
     }
 
     /// Re-scan directories to pick up new/removed files.
-    pub fn rescan(
-        &mut self,
-        project_root: &Path,
-        rooms_dir: &Path,
-        dialogs_dir: &Path,
-        items_dir: &Path,
-        art_dir: &Path,
-        audio_dir: &Path,
-    ) {
+    pub fn rescan(&mut self, dirs: &ScanDirs) {
         self.entries.clear();
-        Self::scan_dir(project_root, rooms_dir, "ron", AssetType::Room, &mut self.entries);
-        Self::scan_dir(project_root, dialogs_dir, "toml", AssetType::Dialog, &mut self.entries);
-        Self::scan_dir(project_root, items_dir, "toml", AssetType::Item, &mut self.entries);
-        Self::scan_dir(project_root, art_dir, "png", AssetType::Texture, &mut self.entries);
-        Self::scan_dir(project_root, audio_dir, "ogg", AssetType::Audio, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.rooms, "ron", AssetType::Room, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.dialogs, "toml", AssetType::Dialog, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.items, "toml", AssetType::Item, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.art, "png", AssetType::Texture, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.audio, "ogg", AssetType::Audio, &mut self.entries);
+        Self::scan_dir(&dirs.project_root, &dirs.scripts, "py", AssetType::Script, &mut self.entries);
     }
 
     /// List all assets of a given type.

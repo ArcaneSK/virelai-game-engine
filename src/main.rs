@@ -39,7 +39,7 @@ enum Commands {
 use std::sync::mpsc;
 
 use virelai_ai::{AIContext, DialogTurn, HttpBackend, generate_response};
-use virelai_asset::catalog::{AssetCatalog, AssetType};
+use virelai_asset::catalog::{AssetCatalog, AssetType, ScanDirs};
 use virelai_asset::watcher::FileWatcher;
 use virelai_project::config::MenuTheme;
 use virelai_project::context::{discover_project_toml, ProjectContext};
@@ -562,6 +562,7 @@ impl App {
                 pickup_item: hd.pickup_item.clone(),
                 visible_when: hd.visible_when.clone(),
                 interactable_when: hd.interactable_when.clone(),
+                script_hooks: hd.script_hooks.clone(),
             })
             .collect();
         self.hotspot_map = Some(HotspotMap::new(hotspots));
@@ -3126,14 +3127,16 @@ fn run_game(project_flag: Option<String>, release: bool) {
                 log::info!("Loaded project: {} v{}", ctx.project_name(), ctx.project_version());
 
                 // Scan asset catalog
-                let catalog = AssetCatalog::scan(
-                    ctx.root(),
-                    &ctx.rooms_dir(),
-                    &ctx.dialogs_dir(),
-                    &ctx.items_dir(),
-                    &ctx.art_dir(),
-                    &ctx.audio_dir(),
-                );
+                let scan_dirs = ScanDirs {
+                    project_root: ctx.root().to_path_buf(),
+                    rooms: ctx.rooms_dir(),
+                    dialogs: ctx.dialogs_dir(),
+                    items: ctx.items_dir(),
+                    art: ctx.art_dir(),
+                    audio: ctx.audio_dir(),
+                    scripts: ctx.scripts_dir(),
+                };
+                let catalog = AssetCatalog::scan(&scan_dirs);
                 log::info!("Asset catalog: {} entries", catalog.count());
 
                 // Load player settings
@@ -3207,14 +3210,16 @@ fn run_check(project_path: Option<String>) {
     );
 
     // Scan catalog
-    let catalog = AssetCatalog::scan(
-        ctx.root(),
-        &ctx.rooms_dir(),
-        &ctx.dialogs_dir(),
-        &ctx.items_dir(),
-        &ctx.art_dir(),
-        &ctx.audio_dir(),
-    );
+    let scan_dirs = ScanDirs {
+        project_root: ctx.root().to_path_buf(),
+        rooms: ctx.rooms_dir(),
+        dialogs: ctx.dialogs_dir(),
+        items: ctx.items_dir(),
+        art: ctx.art_dir(),
+        audio: ctx.audio_dir(),
+        scripts: ctx.scripts_dir(),
+    };
+    let catalog = AssetCatalog::scan(&scan_dirs);
 
     let rooms = catalog.list(AssetType::Room);
     let dialogs = catalog.list(AssetType::Dialog);
