@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui_wgpu::ScreenDescriptor;
 use virelai_editor::interaction::entity_at_point;
-use virelai_editor::state::{BottomTab, EditMode, EditorState, SelectedEntity};
+use virelai_editor::state::{BottomTab, EditMode, EditorMode, EditorState, SelectedEntity};
 use virelai_editor::undo::{EditCommand, UndoHistory};
 use virelai_scene::room::{ExitDef, HotspotDef, WalkAreaDef, WalkbehindDef};
 use winit::application::ApplicationHandler;
@@ -1621,9 +1621,69 @@ fn main() {
 
     log::info!("Starting Virelai Scene Editor");
 
+    // Parse --project from command line
+    let project_path: Option<String> = {
+        let args: Vec<String> = std::env::args().collect();
+        let mut project = None;
+        for i in 0..args.len() {
+            if args[i] == "--project" {
+                if let Some(path) = args.get(i + 1) {
+                    project = Some(path.clone());
+                }
+            }
+        }
+        project
+    };
+
+    let mut initial_state = EditorState::default();
+
+    if let Some(ref path_str) = project_path {
+        let project_toml = std::path::PathBuf::from(path_str);
+        match virelai_project::context::ProjectContext::load(&project_toml) {
+            Ok(ctx) => {
+                use virelai_asset::catalog::{AssetCatalog, ScanDirs};
+
+                log::info!(
+                    "Editor loaded project: {} v{}",
+                    ctx.project_name(),
+                    ctx.project_version()
+                );
+
+                let scan_dirs = ScanDirs {
+                    project_root: ctx.root().to_path_buf(),
+                    rooms: ctx.rooms_dir(),
+                    dialogs: ctx.dialogs_dir(),
+                    items: ctx.items_dir(),
+                    art: ctx.art_dir(),
+                    audio: ctx.audio_dir(),
+                    scripts: ctx.scripts_dir(),
+                    plugins: ctx.plugins_dir(),
+                    locales: ctx.locales_dir(),
+                };
+                let catalog = AssetCatalog::scan(&scan_dirs);
+
+                initial_state.project_path = Some(ctx.root().to_path_buf().join("project.toml"));
+                initial_state.rooms_dir = Some(ctx.rooms_dir());
+                initial_state.asset_entries = catalog.all_entries().to_vec();
+                initial_state.editor_mode = EditorMode::Project;
+                initial_state.project_context = Some(ctx);
+            }
+            Err(e) => {
+                log::warn!("Failed to load project '{}': {e}", path_str);
+                initial_state.editor_mode = EditorMode::Welcome;
+            }
+        }
+    } else {
+        initial_state.editor_mode = EditorMode::Welcome;
+    }
+
     let event_loop = EventLoop::new().expect("Failed to create event loop");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = EditorApp::new();
+    let mut app = EditorApp {
+        window: None,
+        gpu: None,
+        editor_state: initial_state,
+    };
     event_loop.run_app(&mut app).expect("Event loop error");
 }
