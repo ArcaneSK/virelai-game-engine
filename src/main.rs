@@ -90,6 +90,7 @@ use virelai_scene::scene_manager::SceneManager;
 use virelai_scene::walkgrid::WalkGrid;
 
 use virelai_plugin::registry::PluginRegistry;
+use virelai_project::string_table::StringTable;
 
 use virelai_debug::overlay::{
     DebugOverlay, DebugColorTextures,
@@ -205,6 +206,24 @@ struct AIGenerationResponse {
 }
 
 // -- Texture helpers ---------------------------------------------------------
+
+/// Resolve dialog text using localization.
+/// Checks text_key against the string table first, then falls back to inline text.
+fn resolve_dialog_text(
+    text_key: Option<&str>,
+    inline_text: Option<&str>,
+    string_table: Option<&StringTable>,
+) -> String {
+    if let Some(key) = text_key {
+        if let Some(table) = string_table {
+            if let Some(translation) = table.get(key) {
+                return translation.to_string();
+            }
+            log::warn!("Missing translation for key: {key}");
+        }
+    }
+    inline_text.unwrap_or("").to_string()
+}
 
 fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
     let pixel_count = (width * height) as usize;
@@ -330,6 +349,9 @@ struct App {
     #[allow(dead_code)]
     plugin_registry: PluginRegistry,
 
+    // Localization
+    string_table: Option<StringTable>,
+
     // Python scripting
     script_runtime: Option<Box<dyn ScriptRuntime>>,
     script_draw_commands: Vec<ScriptDrawCommand>,
@@ -342,6 +364,7 @@ impl App {
         resolved_settings: Option<ResolvedSettings>,
         compress_saves: bool,
         plugin_registry: PluginRegistry,
+        string_table: Option<StringTable>,
     ) -> Self {
         let mut event_bus = EventBus::new();
         event_bus.subscribe(EventPriority::System, |event: &EngineEvent| {
@@ -491,6 +514,7 @@ impl App {
             watcher: None,
             last_time: Instant::now(),
             plugin_registry,
+            string_table,
             script_runtime: None,
             script_draw_commands: Vec::new(),
         }
@@ -1010,9 +1034,15 @@ impl App {
             .cloned();
 
         if let Some(node) = node {
+            let display_text = resolve_dialog_text(
+                node.text_key.as_deref(),
+                node.text.as_deref(),
+                self.string_table.as_ref(),
+            );
+
             self.event_bus.emit(EngineEvent::DialogNodeReached {
                 node_id: node.id.clone(),
-                text: node.text.clone().unwrap_or_default(),
+                text: display_text.clone(),
             });
 
             // Apply flag sets
@@ -1026,15 +1056,14 @@ impl App {
 
             match node.node_type {
                 NodeType::Say => {
-                    let text = node.text.as_deref().unwrap_or("");
                     // Track in conversation history (dedup guard)
                     if let Some(ref state) = self.dialog_state {
                         let char_id = state.character_id.clone();
-                        self.push_conversation_turn(char_id, text.to_string());
+                        self.push_conversation_turn(char_id, display_text.clone());
                     }
                     let tb = TextBox::new(
                         Rect::new(140.0, 480.0, 1000.0, 140.0),
-                        text,
+                        &display_text,
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
@@ -1049,11 +1078,16 @@ impl App {
                         self.update_dialog_text_box();
                         return;
                     }
-                    let choice_texts: Vec<String> =
-                        available.iter().map(|(_, c)| c.text.clone()).collect();
+                    let choice_texts: Vec<String> = available.iter().map(|(_, c)| {
+                        resolve_dialog_text(
+                            c.text_key.as_deref(),
+                            Some(&c.text),
+                            self.string_table.as_ref(),
+                        )
+                    }).collect();
                     let tb = TextBox::with_choices(
                         Rect::new(140.0, 350.0, 1000.0, 280.0),
-                        node.text.as_deref().unwrap_or(""),
+                        &display_text,
                         &choice_texts,
                         FONT_SCALE,
                     );
@@ -1699,6 +1733,8 @@ fn draw_options_menu(
     resolved: &ResolvedSettings,
     custom_defs: &[virelai_project::config::CustomSettingDef],
     menu_theme: &MenuTheme,
+    supported_locales: &[String],
+    current_locale: &str,
 ) {
     // Dark overlay background
     renderer.draw(DrawCommand {
@@ -1737,7 +1773,7 @@ fn draw_options_menu(
 
     // Content based on active tab
     match active_tab {
-        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale),
+        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale, supported_locales, current_locale),
         1 => draw_audio_tab(renderer, font, ui_tex, resolved, font_scale),
         2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs, font_scale),
         _ => {}
@@ -1762,6 +1798,8 @@ fn draw_display_tab(
     _ui_tex: usize,
     resolved: &ResolvedSettings,
     font_scale: f32,
+    supported_locales: &[String],
+    current_locale: &str,
 ) {
     let mut y = MENU_CONTENT_Y;
 
@@ -1775,6 +1813,14 @@ fn draw_display_tab(
     font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
     font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    y += MENU_ROW_HEIGHT;
+
+    // Language (only shown when more than 1 locale is supported)
+    if supported_locales.len() > 1 {
+        font.draw_text(renderer, "Language:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+        let lang_text = format!("< {} >", current_locale);
+        font.draw_text(renderer, &lang_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    }
 }
 
 fn draw_audio_tab(
@@ -2767,6 +2813,37 @@ impl ApplicationHandler for App {
                                         }
                                     }
                                 }
+
+                                // Language cycle (row 2, only if >1 locale)
+                                if let Some(ref ctx) = self.project_ctx {
+                                    let supported = &ctx.localization_config().supported_locales;
+                                    if supported.len() > 1 {
+                                        let lang_y = MENU_CONTENT_Y + 2.0 * MENU_ROW_HEIGHT;
+                                        if my >= lang_y && my < lang_y + MENU_ROW_HEIGHT {
+                                            let current_locale = self.string_table.as_ref()
+                                                .map(|t| t.locale().to_string())
+                                                .unwrap_or_else(|| ctx.localization_config().default_locale.clone());
+                                            let idx = supported.iter()
+                                                .position(|l| *l == current_locale)
+                                                .unwrap_or(0);
+                                            let new_idx = (idx + 1) % supported.len();
+                                            let new_locale = &supported[new_idx];
+
+                                            // Reload string table
+                                            self.string_table = StringTable::load(&ctx.locales_dir(), new_locale).ok();
+
+                                            // Save locale preference
+                                            let mut player_settings = PlayerSettings::load_from_file(
+                                                &ctx.saves_dir().join("settings.toml"),
+                                            );
+                                            player_settings.locale = Some(new_locale.clone());
+                                            let _ = player_settings.save_to_file(
+                                                &ctx.saves_dir().join("settings.toml"),
+                                            );
+                                            log::info!("Language changed to: {new_locale}");
+                                        }
+                                    }
+                                }
                             }
 
                             // Audio tab: Volume sliders
@@ -3079,10 +3156,14 @@ impl ApplicationHandler for App {
                     if self.mode == InteractionMode::OptionsMenu {
                         if let Some(ref resolved) = &self.resolved_settings {
                             let default_theme = MenuTheme::default();
-                            let (custom_defs, theme) = match &self.project_ctx {
-                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme()),
-                                None => (&[] as &[_], &default_theme),
+                            let default_l10n = virelai_project::config::LocalizationConfig::default();
+                            let (custom_defs, theme, l10n_cfg) = match &self.project_ctx {
+                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme(), ctx.localization_config()),
+                                None => (&[] as &[_], &default_theme, &default_l10n),
                             };
+                            let current_locale = self.string_table.as_ref()
+                                .map(|t| t.locale())
+                                .unwrap_or(&l10n_cfg.default_locale);
                             if let Some(font) = &self.bitmap_font {
                                 draw_options_menu(
                                     renderer,
@@ -3094,6 +3175,8 @@ impl ApplicationHandler for App {
                                     resolved,
                                     custom_defs,
                                     theme,
+                                    &l10n_cfg.supported_locales,
+                                    current_locale,
                                 );
                             }
                         }
@@ -3378,7 +3461,7 @@ fn run_game(project_flag: Option<String>, release: bool) {
         .map(std::path::PathBuf::from)
         .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
 
-    let (project_ctx, catalog, resolved_settings, compress_saves, plugin_registry) = if let Some(ref toml_path) =
+    let (project_ctx, catalog, resolved_settings, compress_saves, plugin_registry, string_table) = if let Some(ref toml_path) =
         project_toml
     {
         match ProjectContext::load(toml_path) {
@@ -3439,6 +3522,24 @@ fn run_game(project_flag: Option<String>, release: bool) {
                 // Load player settings
                 let player_settings = PlayerSettings::load_from_file(&ctx.saves_dir().join("settings.toml"));
 
+                // Determine active locale and load string table
+                let active_locale = player_settings.locale.as_deref()
+                    .unwrap_or(&ctx.localization_config().default_locale);
+                let string_table = if ctx.locales_dir().is_dir() {
+                    match StringTable::load(&ctx.locales_dir(), active_locale) {
+                        Ok(table) => {
+                            log::info!("Loaded {} locale: {} entries", table.locale(), table.len());
+                            Some(table)
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to load locale '{}': {e}", active_locale);
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
                 // Merge settings
                 let resolved = ResolvedSettings::merge(
                     ctx.display_config(),
@@ -3449,11 +3550,11 @@ fn run_game(project_flag: Option<String>, release: bool) {
 
                 let compress = ctx.build_config().compress_saves || release;
 
-                (Some(ctx), Some(catalog), Some(resolved), compress, plugin_registry)
+                (Some(ctx), Some(catalog), Some(resolved), compress, plugin_registry, string_table)
             }
             Err(e) => {
                 log::warn!("Failed to load project.toml: {e}");
-                (None, None, None, false, PluginRegistry::new())
+                (None, None, None, false, PluginRegistry::new(), None)
             }
         }
     } else {
@@ -3465,12 +3566,12 @@ fn run_game(project_flag: Option<String>, release: bool) {
             &PlayerSettings::default(),
             &[],
         );
-        (None, None, Some(resolved), false, PluginRegistry::new())
+        (None, None, Some(resolved), false, PluginRegistry::new(), None)
     };
 
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves, plugin_registry);
+    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves, plugin_registry, string_table);
     event_loop.run_app(&mut app).expect("Event loop error");
     log::info!("Virelai Engine shut down cleanly");
 }
