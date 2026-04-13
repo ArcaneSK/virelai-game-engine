@@ -23,13 +23,14 @@ Phase 7a adds an in-game debug overlay and console to the Virelai engine. A new 
 - `commands.rs` — command registry, parsing, `ConsoleAction` enum for game state mutations
 - `perf.rs` — `PerfStats` struct updated each frame
 
-**Dependencies:** `virelai_core` only (for Vector2, Rect, Color). No dependency on virelai_scene, virelai_render, or any other game crate. All rendering done via free functions that accept `&mut Renderer` and `&BitmapFont` parameters — same pattern as verb bar/inventory panel from Phase 4.
+**Dependencies:** `virelai_core` (for Vector2, Rect, Color) and `virelai_render` (for Renderer, BitmapFont, DrawCommand). No dependency on virelai_scene, virelai_dialog, virelai_inventory, or other game-logic crates. The overlay render functions accept `&mut Renderer` and `&BitmapFont` as concrete types — same pattern as verb bar/inventory panel from Phase 4. Game state is passed in as plain data (Vec, HashMap, etc.), not engine types.
 
 ### Cargo.toml
 
 ```toml
 [dependencies]
 virelai_core.workspace = true
+virelai_render.workspace = true
 log.workspace = true
 ```
 
@@ -304,7 +305,7 @@ Input priority (checked in order):
 - `~` (tilde / Backquote) — toggle debug overlay on/off
 - `` ` `` (backtick / same key without shift) — toggle console (only when overlay is on)
 
-Note: On most keyboards, tilde and backtick are the same physical key (with/without Shift). The implementation should check for the `Backquote` key code and use Shift state to distinguish: Shift+Backquote = toggle overlay, Backquote alone = toggle console. Or simpler: Backquote always toggles overlay, and a different key (F12 or `/`) opens the console. The implementer should choose whichever maps cleanly to winit's key handling.
+Key binding resolution: Backquote (no shift) is the single toggle key. First press enables the overlay. When overlay is enabled, second press opens the console. When console is open, press Backquote again to close it. When overlay is on but console is closed, pressing Backquote cycles: overlay on → console open → console closed + overlay off. This avoids Shift detection entirely — one physical key, three states.
 
 ---
 
@@ -341,7 +342,7 @@ virelai_debug = { path = "crates/virelai_debug" }
 virelai_debug = { workspace = true }
 ```
 
-No new external dependencies. virelai_debug only needs virelai_core + log.
+No new external dependencies. virelai_debug depends on virelai_core + virelai_render + log.
 
 ---
 
