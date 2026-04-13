@@ -1,0 +1,14 @@
+[dialog.innkeeper]
+greeting = "Bienvenue dans la taverne, inconnu !"
+farewell = "Bon voyage !"
+
+[item]
+rusty_key.name = "Clef Rouillée"
+rusty_key.description = "Une vieille clef rouillée. Qu'ouvre-t-elle ?"
+
+[ui]
+inventory = "Inventaire"
+look = "Regarder"
+take = "Prendre"
+use_verb = "Utiliser"
+talk = "Parler"

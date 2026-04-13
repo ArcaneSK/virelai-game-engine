@@ -1,0 +1,10 @@
+[plugin]
+name = "example_plugin"
+version = "0.1.0"
+author = "Test"
+description = "An example plugin for testing"
+engine_version = "0.1.x"
+dependencies = []
+
+[provides]
+scripts = ["scripts/plugin_handler.py"]

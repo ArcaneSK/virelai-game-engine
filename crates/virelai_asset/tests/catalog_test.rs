@@ -38,6 +38,8 @@ fn make_scan_dirs(root: &Path) -> ScanDirs {
         art: root.join("art"),
         audio: root.join("audio"),
         scripts: root.join("scripts"),
+        plugins: root.join("plugins"),
+        locales: root.join("locales"),
     }
 }
 
@@ -101,5 +103,37 @@ fn scan_finds_python_scripts() {
     let scripts = catalog.list(AssetType::Script);
     assert_eq!(scripts.len(), 2);
     assert!(scripts.iter().any(|e| e.relative_path.contains("door_handler.py")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scan_finds_plugin_manifests() {
+    let root = setup_test_project("plugins_scan");
+    let plugin_dir = root.join("plugins").join("test_plugin");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(plugin_dir.join("plugin.toml"), "[plugin]\nname = \"test\"").unwrap();
+
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
+    let plugins = catalog.list(AssetType::Plugin);
+    assert_eq!(plugins.len(), 1);
+    assert!(plugins[0].relative_path.contains("plugin.toml"));
+    assert_eq!(plugins[0].asset_type, AssetType::Plugin);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scan_finds_locale_files() {
+    let root = setup_test_project("locales_scan");
+    let locales_dir = root.join("locales");
+    fs::create_dir_all(&locales_dir).unwrap();
+    fs::write(locales_dir.join("en.toml"), "greeting = \"Hello\"").unwrap();
+    fs::write(locales_dir.join("fr.toml"), "greeting = \"Bonjour\"").unwrap();
+
+    let dirs = make_scan_dirs(&root);
+    let catalog = AssetCatalog::scan(&dirs);
+    let locales = catalog.list(AssetType::LocaleTable);
+    assert_eq!(locales.len(), 2);
+    assert!(locales.iter().all(|e| e.asset_type == AssetType::LocaleTable));
     let _ = fs::remove_dir_all(&root);
 }

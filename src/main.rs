@@ -33,6 +33,27 @@ enum Commands {
         /// Path to project.toml
         #[arg(long)]
         project: Option<String>,
+        /// Locale to validate (e.g. "en", "fr")
+        #[arg(long)]
+        locale: Option<String>,
+    },
+    /// Build a distributable game package
+    Build {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+        /// Target platform (e.g. "windows")
+        #[arg(long)]
+        target: String,
+        /// Build in release mode
+        #[arg(long)]
+        release: bool,
+    },
+    /// Pack assets into a .vpak archive
+    Pack {
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
     },
 }
 
@@ -67,6 +88,10 @@ use virelai_scene::path_follower::PathFollower;
 use virelai_scene::polygon::Polygon;
 use virelai_scene::scene_manager::SceneManager;
 use virelai_scene::walkgrid::WalkGrid;
+
+use virelai_asset::vpak::VpakReader;
+use virelai_plugin::registry::PluginRegistry;
+use virelai_project::string_table::StringTable;
 
 use virelai_debug::overlay::{
     DebugOverlay, DebugColorTextures,
@@ -182,6 +207,44 @@ struct AIGenerationResponse {
 }
 
 // -- Texture helpers ---------------------------------------------------------
+
+/// Read a project file, checking vpak first, then filesystem.
+/// This is the indirection layer for future vpak-based asset loading.
+#[allow(dead_code)]
+fn read_project_file(
+    relative_path: &str,
+    vpak_reader: &mut Option<VpakReader>,
+    project_root: &std::path::Path,
+) -> Result<Vec<u8>, String> {
+    // Try vpak first
+    if let Some(reader) = vpak_reader.as_mut() {
+        if let Some(data) = reader.read_entry(relative_path) {
+            return Ok(data);
+        }
+    }
+    // Fall back to filesystem
+    let full_path = project_root.join(relative_path);
+    std::fs::read(&full_path)
+        .map_err(|e| format!("Failed to read {}: {e}", full_path.display()))
+}
+
+/// Resolve dialog text using localization.
+/// Checks text_key against the string table first, then falls back to inline text.
+fn resolve_dialog_text(
+    text_key: Option<&str>,
+    inline_text: Option<&str>,
+    string_table: Option<&StringTable>,
+) -> String {
+    if let Some(key) = text_key {
+        if let Some(table) = string_table {
+            if let Some(translation) = table.get(key) {
+                return translation.to_string();
+            }
+            log::warn!("Missing translation for key: {key}");
+        }
+    }
+    inline_text.unwrap_or("").to_string()
+}
 
 fn make_solid_texture(width: u32, height: u32, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
     let pixel_count = (width * height) as usize;
@@ -303,6 +366,17 @@ struct App {
     // Timing
     last_time: Instant,
 
+    // Plugins
+    #[allow(dead_code)]
+    plugin_registry: PluginRegistry,
+
+    // Localization
+    string_table: Option<StringTable>,
+
+    // Vpak archive (for distributable builds)
+    #[allow(dead_code)]
+    vpak_reader: Option<VpakReader>,
+
     // Python scripting
     script_runtime: Option<Box<dyn ScriptRuntime>>,
     script_draw_commands: Vec<ScriptDrawCommand>,
@@ -314,6 +388,8 @@ impl App {
         catalog: Option<AssetCatalog>,
         resolved_settings: Option<ResolvedSettings>,
         compress_saves: bool,
+        plugin_registry: PluginRegistry,
+        string_table: Option<StringTable>,
     ) -> Self {
         let mut event_bus = EventBus::new();
         event_bus.subscribe(EventPriority::System, |event: &EngineEvent| {
@@ -336,6 +412,12 @@ impl App {
                 EngineEvent::VerbChanged { verb } => {
                     log::info!("Verb: {verb}");
                 }
+                EngineEvent::PluginLoaded { name, version } => {
+                    log::info!("Plugin: {name} v{version}");
+                }
+                EngineEvent::PluginError { name, reason } => {
+                    log::warn!("Plugin error ({name}): {reason}");
+                }
                 _ => {}
             }
             EventResult::Continue
@@ -352,6 +434,14 @@ impl App {
                 None
             }
         };
+
+        // Emit plugin events
+        for plugin in plugin_registry.list() {
+            event_bus.emit(EngineEvent::PluginLoaded {
+                name: plugin.manifest.name.clone(),
+                version: plugin.manifest.version.clone(),
+            });
+        }
 
         let dialog_engine = DialogEngine::new();
         let item_registry = ItemRegistry::new();
@@ -448,6 +538,9 @@ impl App {
             compress_saves,
             watcher: None,
             last_time: Instant::now(),
+            plugin_registry,
+            string_table,
+            vpak_reader: None,
             script_runtime: None,
             script_draw_commands: Vec::new(),
         }
@@ -967,9 +1060,15 @@ impl App {
             .cloned();
 
         if let Some(node) = node {
+            let display_text = resolve_dialog_text(
+                node.text_key.as_deref(),
+                node.text.as_deref(),
+                self.string_table.as_ref(),
+            );
+
             self.event_bus.emit(EngineEvent::DialogNodeReached {
                 node_id: node.id.clone(),
-                text: node.text.clone().unwrap_or_default(),
+                text: display_text.clone(),
             });
 
             // Apply flag sets
@@ -983,15 +1082,14 @@ impl App {
 
             match node.node_type {
                 NodeType::Say => {
-                    let text = node.text.as_deref().unwrap_or("");
                     // Track in conversation history (dedup guard)
                     if let Some(ref state) = self.dialog_state {
                         let char_id = state.character_id.clone();
-                        self.push_conversation_turn(char_id, text.to_string());
+                        self.push_conversation_turn(char_id, display_text.clone());
                     }
                     let tb = TextBox::new(
                         Rect::new(140.0, 480.0, 1000.0, 140.0),
-                        text,
+                        &display_text,
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
@@ -1006,11 +1104,16 @@ impl App {
                         self.update_dialog_text_box();
                         return;
                     }
-                    let choice_texts: Vec<String> =
-                        available.iter().map(|(_, c)| c.text.clone()).collect();
+                    let choice_texts: Vec<String> = available.iter().map(|(_, c)| {
+                        resolve_dialog_text(
+                            c.text_key.as_deref(),
+                            Some(&c.text),
+                            self.string_table.as_ref(),
+                        )
+                    }).collect();
                     let tb = TextBox::with_choices(
                         Rect::new(140.0, 350.0, 1000.0, 280.0),
-                        node.text.as_deref().unwrap_or(""),
+                        &display_text,
                         &choice_texts,
                         FONT_SCALE,
                     );
@@ -1656,6 +1759,8 @@ fn draw_options_menu(
     resolved: &ResolvedSettings,
     custom_defs: &[virelai_project::config::CustomSettingDef],
     menu_theme: &MenuTheme,
+    supported_locales: &[String],
+    current_locale: &str,
 ) {
     // Dark overlay background
     renderer.draw(DrawCommand {
@@ -1694,7 +1799,7 @@ fn draw_options_menu(
 
     // Content based on active tab
     match active_tab {
-        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale),
+        0 => draw_display_tab(renderer, font, ui_tex, resolved, font_scale, supported_locales, current_locale),
         1 => draw_audio_tab(renderer, font, ui_tex, resolved, font_scale),
         2 => draw_custom_tab(renderer, font, ui_tex, resolved, custom_defs, font_scale),
         _ => {}
@@ -1719,6 +1824,8 @@ fn draw_display_tab(
     _ui_tex: usize,
     resolved: &ResolvedSettings,
     font_scale: f32,
+    supported_locales: &[String],
+    current_locale: &str,
 ) {
     let mut y = MENU_CONTENT_Y;
 
@@ -1732,6 +1839,14 @@ fn draw_display_tab(
     font.draw_text(renderer, "Fullscreen:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     let fs_text = if resolved.fullscreen() { "ON" } else { "OFF" };
     font.draw_text(renderer, fs_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    y += MENU_ROW_HEIGHT;
+
+    // Language (only shown when more than 1 locale is supported)
+    if supported_locales.len() > 1 {
+        font.draw_text(renderer, "Language:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+        let lang_text = format!("< {} >", current_locale);
+        font.draw_text(renderer, &lang_text, Vector2::new(MENU_VALUE_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    }
 }
 
 fn draw_audio_tab(
@@ -2072,6 +2187,16 @@ impl ApplicationHandler for App {
                                 Err(e) => log::warn!("Failed to load script {}: {e}", script_path.display()),
                             }
                         }
+                        // Load plugin scripts into the runtime
+                        for script_path in self.plugin_registry.script_paths() {
+                            if script_path.is_file() {
+                                match runtime.load_script(&script_path) {
+                                    Ok(()) => log::info!("Loaded plugin script: {}", script_path.display()),
+                                    Err(e) => log::warn!("Failed to load plugin script {}: {e}", script_path.display()),
+                                }
+                            }
+                        }
+
                         log::info!("Python scripting initialized ({} scripts, {} handlers)",
                             scripts.len(), runtime.registered_handlers().len());
                         self.script_runtime = Some(Box::new(runtime));
@@ -2714,6 +2839,37 @@ impl ApplicationHandler for App {
                                         }
                                     }
                                 }
+
+                                // Language cycle (row 2, only if >1 locale)
+                                if let Some(ref ctx) = self.project_ctx {
+                                    let supported = &ctx.localization_config().supported_locales;
+                                    if supported.len() > 1 {
+                                        let lang_y = MENU_CONTENT_Y + 2.0 * MENU_ROW_HEIGHT;
+                                        if my >= lang_y && my < lang_y + MENU_ROW_HEIGHT {
+                                            let current_locale = self.string_table.as_ref()
+                                                .map(|t| t.locale().to_string())
+                                                .unwrap_or_else(|| ctx.localization_config().default_locale.clone());
+                                            let idx = supported.iter()
+                                                .position(|l| *l == current_locale)
+                                                .unwrap_or(0);
+                                            let new_idx = (idx + 1) % supported.len();
+                                            let new_locale = &supported[new_idx];
+
+                                            // Reload string table
+                                            self.string_table = StringTable::load(&ctx.locales_dir(), new_locale).ok();
+
+                                            // Save locale preference
+                                            let mut player_settings = PlayerSettings::load_from_file(
+                                                &ctx.saves_dir().join("settings.toml"),
+                                            );
+                                            player_settings.locale = Some(new_locale.clone());
+                                            let _ = player_settings.save_to_file(
+                                                &ctx.saves_dir().join("settings.toml"),
+                                            );
+                                            log::info!("Language changed to: {new_locale}");
+                                        }
+                                    }
+                                }
                             }
 
                             // Audio tab: Volume sliders
@@ -3026,10 +3182,14 @@ impl ApplicationHandler for App {
                     if self.mode == InteractionMode::OptionsMenu {
                         if let Some(ref resolved) = &self.resolved_settings {
                             let default_theme = MenuTheme::default();
-                            let (custom_defs, theme) = match &self.project_ctx {
-                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme()),
-                                None => (&[] as &[_], &default_theme),
+                            let default_l10n = virelai_project::config::LocalizationConfig::default();
+                            let (custom_defs, theme, l10n_cfg) = match &self.project_ctx {
+                                Some(ctx) => (ctx.custom_settings(), ctx.menu_theme(), ctx.localization_config()),
+                                None => (&[] as &[_], &default_theme, &default_l10n),
                             };
+                            let current_locale = self.string_table.as_ref()
+                                .map(|t| t.locale())
+                                .unwrap_or(&l10n_cfg.default_locale);
                             if let Some(font) = &self.bitmap_font {
                                 draw_options_menu(
                                     renderer,
@@ -3041,6 +3201,8 @@ impl ApplicationHandler for App {
                                     resolved,
                                     custom_defs,
                                     theme,
+                                    &l10n_cfg.supported_locales,
+                                    current_locale,
                                 );
                             }
                         }
@@ -3299,8 +3461,14 @@ fn main() {
         Some(Commands::Editor { project: _ }) => {
             println!("Run the editor with: cargo run -p virelai_editor_bin");
         }
-        Some(Commands::Check { project }) => {
-            run_check(project);
+        Some(Commands::Check { project, locale }) => {
+            run_check(project, locale);
+        }
+        Some(Commands::Build { project, target, release }) => {
+            run_build(project, &target, release);
+        }
+        Some(Commands::Pack { project }) => {
+            run_pack(project);
         }
         Some(Commands::Run { project, release }) => {
             run_game(project, release);
@@ -3319,7 +3487,7 @@ fn run_game(project_flag: Option<String>, release: bool) {
         .map(std::path::PathBuf::from)
         .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
 
-    let (project_ctx, catalog, resolved_settings, compress_saves) = if let Some(ref toml_path) =
+    let (project_ctx, catalog, resolved_settings, compress_saves, plugin_registry, string_table) = if let Some(ref toml_path) =
         project_toml
     {
         match ProjectContext::load(toml_path) {
@@ -3335,12 +3503,68 @@ fn run_game(project_flag: Option<String>, release: bool) {
                     art: ctx.art_dir(),
                     audio: ctx.audio_dir(),
                     scripts: ctx.scripts_dir(),
+                    plugins: ctx.plugins_dir(),
+                    locales: ctx.locales_dir(),
                 };
-                let catalog = AssetCatalog::scan(&scan_dirs);
+                let mut catalog = AssetCatalog::scan(&scan_dirs);
                 log::info!("Asset catalog: {} entries", catalog.count());
+
+                // Load plugins
+                let (plugin_registry, plugin_errors) = if ctx.plugins_config().enabled {
+                    PluginRegistry::load_all(
+                        &ctx.plugins_dir(),
+                        ctx.project_version(),
+                        ctx.plugins_config().strict_versions,
+                    )
+                } else {
+                    (PluginRegistry::new(), Vec::new())
+                };
+
+                for error in &plugin_errors {
+                    log::warn!("Plugin error: {error}");
+                }
+                for plugin in plugin_registry.list() {
+                    log::info!("Plugin loaded: {} v{}", plugin.manifest.name, plugin.manifest.version);
+                }
+
+                // Merge plugin data directories into catalog
+                for (data_type, data_dir) in plugin_registry.data_dirs() {
+                    if data_dir.is_dir() {
+                        match data_type.as_str() {
+                            "rooms" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "ron", AssetType::Room, &mut catalog,
+                            ),
+                            "dialogs" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "toml", AssetType::Dialog, &mut catalog,
+                            ),
+                            "items" => AssetCatalog::scan_additional_dir(
+                                &scan_dirs.project_root, &data_dir, "toml", AssetType::Item, &mut catalog,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
 
                 // Load player settings
                 let player_settings = PlayerSettings::load_from_file(&ctx.saves_dir().join("settings.toml"));
+
+                // Determine active locale and load string table
+                let active_locale = player_settings.locale.as_deref()
+                    .unwrap_or(&ctx.localization_config().default_locale);
+                let string_table = if ctx.locales_dir().is_dir() {
+                    match StringTable::load(&ctx.locales_dir(), active_locale) {
+                        Ok(table) => {
+                            log::info!("Loaded {} locale: {} entries", table.locale(), table.len());
+                            Some(table)
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to load locale '{}': {e}", active_locale);
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
 
                 // Merge settings
                 let resolved = ResolvedSettings::merge(
@@ -3352,11 +3576,11 @@ fn run_game(project_flag: Option<String>, release: bool) {
 
                 let compress = ctx.build_config().compress_saves || release;
 
-                (Some(ctx), Some(catalog), Some(resolved), compress)
+                (Some(ctx), Some(catalog), Some(resolved), compress, plugin_registry, string_table)
             }
             Err(e) => {
                 log::warn!("Failed to load project.toml: {e}");
-                (None, None, None, false)
+                (None, None, None, false, PluginRegistry::new(), None)
             }
         }
     } else {
@@ -3368,17 +3592,40 @@ fn run_game(project_flag: Option<String>, release: bool) {
             &PlayerSettings::default(),
             &[],
         );
-        (None, None, Some(resolved), false)
+        (None, None, Some(resolved), false, PluginRegistry::new(), None)
     };
+
+    // Check for game.vpak next to the binary (distributable builds)
+    let vpak_reader = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .and_then(|dir| {
+            let vpak_path = dir.join("game.vpak");
+            if vpak_path.is_file() {
+                match VpakReader::open(&vpak_path) {
+                    Ok(reader) => {
+                        log::info!("Loaded game.vpak with {} entries", reader.list_entries().len());
+                        Some(reader)
+                    }
+                    Err(e) => {
+                        log::error!("Failed to open game.vpak: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        });
 
     let event_loop = window::create_event_loop().expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves);
+    let mut app = App::new(project_ctx, catalog, resolved_settings, compress_saves, plugin_registry, string_table);
+    app.vpak_reader = vpak_reader;
     event_loop.run_app(&mut app).expect("Event loop error");
     log::info!("Virelai Engine shut down cleanly");
 }
 
-fn run_check(project_path: Option<String>) {
+fn run_check(project_path: Option<String>, locale: Option<String>) {
     use std::collections::HashSet;
     use virelai_asset::validation::{validate, Severity};
 
@@ -3418,6 +3665,8 @@ fn run_check(project_path: Option<String>) {
         art: ctx.art_dir(),
         audio: ctx.audio_dir(),
         scripts: ctx.scripts_dir(),
+        plugins: ctx.plugins_dir(),
+        locales: ctx.locales_dir(),
     };
     let catalog = AssetCatalog::scan(&scan_dirs);
 
@@ -3533,9 +3782,261 @@ fn run_check(project_path: Option<String>) {
         }
     }
 
+    // ── Locale validation ─────────────────────────────────────────────────────
+    let mut missing_translations = 0usize;
+    if let Some(ref target_locale) = locale {
+        let locales_dir = ctx.locales_dir();
+        if !locales_dir.is_dir() {
+            eprintln!("Error: locales directory not found at {}", locales_dir.display());
+            std::process::exit(1);
+        }
+
+        let default_locale = ctx.localization_config().default_locale.clone();
+
+        // Load default locale table
+        let default_table = match StringTable::load(&locales_dir, &default_locale) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: failed to load default locale '{default_locale}': {e}");
+                std::process::exit(1);
+            }
+        };
+
+        // Load target locale table
+        let target_table = match StringTable::load(&locales_dir, target_locale) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Error: failed to load locale '{target_locale}': {e}");
+                std::process::exit(1);
+            }
+        };
+
+        println!("\nLocale check: {target_locale} vs {default_locale} (default)");
+        println!("Keys in {default_locale}: {}", default_table.len());
+        println!("Keys in {target_locale}: {}", target_table.len());
+
+        // Find missing keys (in default but not in target)
+        let mut missing: Vec<&str> = default_table
+            .keys()
+            .filter(|k| target_table.get(k).is_none())
+            .collect();
+        missing.sort_unstable();
+
+        // Find orphaned keys (in target but not in default)
+        let mut orphaned: Vec<&str> = target_table
+            .keys()
+            .filter(|k| default_table.get(k).is_none())
+            .collect();
+        orphaned.sort_unstable();
+
+        println!("\nMissing in {target_locale} ({}):", missing.len());
+        if missing.is_empty() {
+            println!("  (none)");
+        } else {
+            for key in &missing {
+                println!("  {key}");
+            }
+        }
+
+        println!("\nOrphaned in {target_locale} ({}):", orphaned.len());
+        if orphaned.is_empty() {
+            println!("  (none)");
+        } else {
+            for key in &orphaned {
+                println!("  {key}");
+            }
+        }
+
+        let total = default_table.len();
+        let covered = total.saturating_sub(missing.len());
+        let pct = if total == 0 {
+            100.0f64
+        } else {
+            covered as f64 / total as f64 * 100.0
+        };
+        println!("\nCoverage: {:.1}% ({}/{})", pct, covered, total);
+        missing_translations = missing.len();
+        if missing_translations > 0 {
+            println!("Result: {missing_translations} missing translations");
+        } else {
+            println!("Result: all translations present");
+        }
+    }
+
     println!("\nResult: {} errors, {} warnings", error_count, warning_count);
 
-    if error_count > 0 {
+    if error_count > 0 || missing_translations > 0 {
         std::process::exit(1);
     }
+}
+
+// ── Shared helper: discover project and scan catalog ──────────────────────────
+
+fn load_project_and_catalog(
+    project_flag: Option<String>,
+) -> Option<(ProjectContext, AssetCatalog)> {
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let toml_path = match project_toml {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: No project.toml found");
+            return None;
+        }
+    };
+
+    let ctx = match ProjectContext::load(&toml_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error loading project.toml: {e}");
+            return None;
+        }
+    };
+
+    let scan_dirs = ScanDirs {
+        project_root: ctx.root().to_path_buf(),
+        rooms: ctx.rooms_dir(),
+        dialogs: ctx.dialogs_dir(),
+        items: ctx.items_dir(),
+        art: ctx.art_dir(),
+        audio: ctx.audio_dir(),
+        scripts: ctx.scripts_dir(),
+        plugins: ctx.plugins_dir(),
+        locales: ctx.locales_dir(),
+    };
+    let catalog = AssetCatalog::scan(&scan_dirs);
+
+    Some((ctx, catalog))
+}
+
+// ── virelai build ─────────────────────────────────────────────────────────────
+
+fn run_build(project_flag: Option<String>, target: &str, release: bool) {
+    let (ctx, catalog) = match load_project_and_catalog(project_flag) {
+        Some(pair) => pair,
+        None => {
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai build: {} v{} [target={target}, release={release}]",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    if target != "windows" {
+        println!("Target '{target}' not yet supported");
+        return;
+    }
+
+    // Create output directory
+    let project_root = ctx.root().to_path_buf();
+    let out_dir = project_root.join("build").join("windows");
+    if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        eprintln!("Failed to create output dir: {e}");
+        std::process::exit(1);
+    }
+
+    // Pack assets into game.vpak
+    let vpak_path = out_dir.join("game.vpak");
+    match pack_catalog(&catalog, &vpak_path) {
+        Ok(count) => println!("Packed {count} assets → {}", vpak_path.display()),
+        Err(e) => {
+            eprintln!("Pack failed: {e}");
+            std::process::exit(1);
+        }
+    }
+
+    // Copy engine binary
+    let binary_name = "virelai.exe";
+    let binary_src = if release {
+        project_root.join("target").join("release").join(binary_name)
+    } else {
+        project_root.join("target").join("debug").join(binary_name)
+    };
+
+    // Fall back to the other profile if the preferred one doesn't exist
+    let binary_src = if binary_src.is_file() {
+        binary_src
+    } else {
+        let alt = if release {
+            project_root.join("target").join("debug").join(binary_name)
+        } else {
+            project_root.join("target").join("release").join(binary_name)
+        };
+        if alt.is_file() {
+            alt
+        } else {
+            eprintln!(
+                "Engine binary not found. Build the project first with `cargo build` (release: {release})"
+            );
+            eprintln!("  Looked in: {}", binary_src.display());
+            std::process::exit(1);
+        }
+    };
+
+    let binary_dst = out_dir.join(binary_name);
+    if let Err(e) = std::fs::copy(&binary_src, &binary_dst) {
+        eprintln!("Failed to copy binary: {e}");
+        std::process::exit(1);
+    }
+    println!("Copied binary  → {}", binary_dst.display());
+
+    println!(
+        "\nBuild complete: {} (target={target})",
+        out_dir.display()
+    );
+}
+
+// ── virelai pack ──────────────────────────────────────────────────────────────
+
+fn run_pack(project_flag: Option<String>) {
+    let (ctx, catalog) = match load_project_and_catalog(project_flag) {
+        Some(pair) => pair,
+        None => {
+            std::process::exit(1);
+        }
+    };
+
+    println!(
+        "Virelai pack: {} v{}",
+        ctx.project_name(),
+        ctx.project_version()
+    );
+
+    let project_root = ctx.root().to_path_buf();
+    let vpak_path = project_root.join("game.vpak");
+
+    match pack_catalog(&catalog, &vpak_path) {
+        Ok(count) => println!("Packed {count} assets → {}", vpak_path.display()),
+        Err(e) => {
+            eprintln!("Pack failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+// ── Shared pack helper ────────────────────────────────────────────────────────
+
+fn pack_catalog(
+    catalog: &AssetCatalog,
+    vpak_path: &std::path::Path,
+) -> Result<usize, String> {
+    use virelai_asset::vpak::VpakWriter;
+
+    let mut writer = VpakWriter::new(vpak_path)?;
+    let entries = catalog.all_entries();
+
+    for entry in entries {
+        let data = std::fs::read(&entry.path)
+            .map_err(|e| format!("Failed to read {}: {e}", entry.path.display()))?;
+        writer.add_file(&entry.relative_path, &data)?;
+    }
+
+    let count = entries.len();
+    writer.finish()?;
+    Ok(count)
 }

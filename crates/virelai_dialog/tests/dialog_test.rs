@@ -378,3 +378,68 @@ text = "Goodbye"
     state.advance(0, &engine); // end -> finished
     assert!(state.finished);
 }
+
+#[test]
+fn parse_dialog_node_with_text_key() {
+    let toml_str = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Welcome!"
+text_key = "dialog.innkeeper.greeting"
+next = "farewell"
+
+[[nodes]]
+id = "farewell"
+type = "say"
+text = "Goodbye."
+"#;
+    let dialog = DialogFile::from_toml(toml_str).unwrap();
+    assert_eq!(dialog.nodes[0].text_key, Some("dialog.innkeeper.greeting".to_string()));
+    assert_eq!(dialog.nodes[1].text_key, None);
+}
+
+#[test]
+fn parse_dialog_choice_with_text_key() {
+    let toml_str = r#"
+[meta]
+character_id = "innkeeper"
+
+[[nodes]]
+id = "ask"
+type = "choice"
+text = "What would you like?"
+
+[[nodes.choices]]
+text = "A room"
+text_key = "dialog.innkeeper.choice_room"
+next = "room"
+
+[[nodes.choices]]
+text = "A drink"
+next = "drink"
+"#;
+    let dialog = DialogFile::from_toml(toml_str).unwrap();
+    let choices = &dialog.nodes[0].choices;
+    assert_eq!(choices[0].text_key, Some("dialog.innkeeper.choice_room".to_string()));
+    assert_eq!(choices[1].text_key, None);
+}
+
+#[test]
+fn dialog_from_toml_bytes_round_trip() {
+    let bytes = SAMPLE_DIALOG.as_bytes();
+    let dialog = DialogFile::from_toml_bytes(bytes).expect("Failed to parse TOML bytes");
+    assert_eq!(dialog.meta.character_id, "innkeeper");
+    assert_eq!(dialog.nodes.len(), 4);
+}
+
+#[test]
+fn dialog_from_toml_bytes_invalid_utf8() {
+    let bad_bytes: &[u8] = &[0xFF, 0xFE, 0x00];
+    let result = DialogFile::from_toml_bytes(bad_bytes);
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("UTF-8"));
+}

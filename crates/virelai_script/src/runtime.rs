@@ -144,6 +144,8 @@ pub fn event_to_data(event: &EngineEvent) -> Option<(String, EventData)> {
         EngineEvent::AIGenerationFailed { .. } => None,
         EngineEvent::Shutdown => None,
         EngineEvent::Custom { .. } => None,
+        EngineEvent::PluginLoaded { .. } => None,
+        EngineEvent::PluginError { .. } => None,
     }
 }
 
@@ -274,6 +276,12 @@ mod tests {
         assert!(event_to_data(&EngineEvent::AIGenerationStarted { node_id: "n1".into() }).is_none());
         assert!(event_to_data(&EngineEvent::AIGenerationFailed {
             node_id: "n1".into(), reason: "timeout".into()
+        }).is_none());
+        assert!(event_to_data(&EngineEvent::PluginLoaded {
+            name: "test".into(), version: "1.0".into()
+        }).is_none());
+        assert!(event_to_data(&EngineEvent::PluginError {
+            name: "test".into(), reason: "bad manifest".into()
         }).is_none());
     }
 }

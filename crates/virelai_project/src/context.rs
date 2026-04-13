@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use crate::config::{
     AIConfig, ProjectConfig, DisplayConfig, AudioConfig,
-    MenuTheme, CustomSettingDef, BuildConfig,
+    MenuTheme, CustomSettingDef, BuildConfig, LocalizationConfig, PluginsConfig,
 };
 
 /// Discover project.toml by walking up directories from `start`.
@@ -105,6 +105,22 @@ impl ProjectContext {
         &self.config.ai
     }
 
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join(&self.config.paths.plugins)
+    }
+
+    pub fn locales_dir(&self) -> PathBuf {
+        self.root.join(&self.config.paths.locales)
+    }
+
+    pub fn localization_config(&self) -> &LocalizationConfig {
+        &self.config.localization
+    }
+
+    pub fn plugins_config(&self) -> &PluginsConfig {
+        &self.config.plugins
+    }
+
     pub fn project_name(&self) -> &str {
         &self.config.project.name
     }
@@ -139,6 +155,8 @@ mod tests {
             custom_settings: Vec::new(),
             build: BuildConfig::default(),
             ai: AIConfig::default(),
+            localization: LocalizationConfig::default(),
+            plugins: PluginsConfig::default(),
         };
         let root = std::env::temp_dir().join("virelai_ctx_test_resolve");
         let _ = fs::create_dir_all(&root);
@@ -151,6 +169,8 @@ mod tests {
         assert_eq!(ctx.art_dir(), root.join("art"));
         assert_eq!(ctx.audio_dir(), root.join("audio"));
         assert_eq!(ctx.start_room(), "tavern");
+        assert_eq!(ctx.plugins_dir(), root.join("plugins"));
+        assert_eq!(ctx.locales_dir(), root.join("locales"));
         let _ = fs::remove_dir_all(&root);
     }
 

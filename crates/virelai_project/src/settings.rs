@@ -22,6 +22,8 @@ pub struct PlayerSettings {
     pub audio: PlayerAudioSettings,
     #[serde(default)]
     pub custom: HashMap<String, SettingValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
 }
 
 /// Player display settings (nested under `[display]` in settings.toml).
@@ -158,6 +160,7 @@ impl ResolvedSettings {
                 sfx_volume: Some(self.sfx_volume),
             },
             custom: self.custom.clone(),
+            locale: None,
         }
     }
 }

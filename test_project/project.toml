@@ -11,6 +11,16 @@ height = 720
 rooms = "data/rooms"
 dialogs = "dialogs"
 items = "data/items"
+locales = "locales"
+plugins = "plugins"
+
+[localization]
+default_locale = "en"
+supported_locales = ["en", "fr"]
+
+[plugins]
+enabled = true
+strict_versions = false
 
 [[custom_settings]]
 id = "text_speed"

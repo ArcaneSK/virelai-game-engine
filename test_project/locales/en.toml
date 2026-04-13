@@ -1,0 +1,14 @@
+[dialog.innkeeper]
+greeting = "Welcome to the tavern, stranger!"
+farewell = "Safe travels!"
+
+[item]
+rusty_key.name = "Rusty Key"
+rusty_key.description = "An old, rusty key. Wonder what it opens?"
+
+[ui]
+inventory = "Inventory"
+look = "Look"
+take = "Take"
+use_verb = "Use"
+talk = "Talk"

@@ -70,6 +70,12 @@ impl RoomDef {
             .map_err(|e| format!("Failed to serialize room: {e}"))
     }
 
+    pub fn from_ron_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let s = std::str::from_utf8(bytes)
+            .map_err(|e| format!("Invalid UTF-8 in room data: {e}"))?;
+        Self::from_ron(s)
+    }
+
     pub fn from_file(path: &std::path::Path) -> Result<Self, String> {
         let contents = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
