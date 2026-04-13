@@ -42,10 +42,10 @@ Each phase produces working, testable software. Phases are sequential — each b
 
 ## Phase 8: Python Scripting
 **Crates:** Cross-cutting (PyO3 integration into core + all game systems)
-**Milestone:** Python scripts can subscribe to events, manipulate inventory, trigger dialog, control camera. Hot reload for scripts.
-**Depends on:** Phase 5
+**Milestone:** Python scripts can subscribe to events, manipulate inventory, trigger dialog, control camera, control characters, trigger animations, control mini-games. Incorporate scripts in editor to attach to objects and events. Have full built-in functions. Editing scripts in editor opens external IDE window. Hot reload for scripts.
+**Depends on:** Phase 5, Phase 7
 
-## Phase 9: Plugin System & Polish
+## Phase 9: Plugin System
 **Crates:** Cross-cutting (native plugin API, packaging)
 **Milestone:** Native plugins load from `plugins/` directory. `virelai build` produces distributable packages. Localization string tables work.
 **Depends on:** Phase 7, Phase 8
