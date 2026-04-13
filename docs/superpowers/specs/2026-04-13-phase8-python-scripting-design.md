@@ -286,6 +286,22 @@ Add `Script` to `AssetType` in `virelai_asset`:
 enum AssetType { Room, Dialog, Item, Texture, Audio, Script }
 ```
 
+**AssetCatalog signature change:** The `scan()` and `rescan()` methods currently take 6 positional directory paths. Adding `scripts_dir` as a 7th parameter is unwieldy. Instead, refactor both methods to accept a struct:
+
+```
+struct ScanDirs {
+    project_root: PathBuf,
+    rooms: PathBuf,
+    dialogs: PathBuf,
+    items: PathBuf,
+    art: PathBuf,
+    audio: PathBuf,
+    scripts: PathBuf,
+}
+```
+
+`AssetCatalog::scan(dirs: &ScanDirs)` and `rescan(&mut self, dirs: &ScanDirs)`. This is a breaking change to all call sites (`src/main.rs`, `virelai_editor_bin/src/main.rs`, `virelai check` in main.rs). The implementer must update all call sites.
+
 ---
 
 ## 5. ScriptAction Enum
@@ -340,14 +356,26 @@ Actions applied sequentially in queue order. If multiple handlers produce action
 
 ### Game Loop Integration
 
-After `event_bus.dispatch()`:
+The existing `EventBus::dispatch()` drains all queued events and runs all handlers. Phase 8 refactors this to process events one at a time, interleaving Python dispatch after each event's engine handlers.
+
+**New method added to EventBus:**
+
+`dispatch_iter(&mut self) -> Vec<EngineEvent>` — drains the queue and returns the events without dispatching them. The game loop then iterates:
+
 ```
-for event in pending_events:
-    event_bus.dispatch_single(event)    // engine handlers
-    let actions = runtime.dispatch_event(event_name, event_data)  // Python handlers
-    for action in actions:
-        apply_script_action(action, game_state)
+let events = event_bus.dispatch_iter();
+for event in &events {
+    event_bus.dispatch_to_handlers(event);   // engine handlers (System, Plugin priority)
+    let actions = runtime.dispatch_event(event_name, event_data);  // Python handlers (Script priority)
+    for action in actions {
+        apply_script_action(action, game_state);
+    }
+}
 ```
+
+`dispatch_to_handlers(&mut self, event: &EngineEvent)` — runs all registered Rust handlers for a single event (respecting priority and consumption). This replaces the internal loop that was inside `dispatch()`.
+
+The existing `dispatch()` method is kept for backward compatibility (calls `dispatch_iter` + `dispatch_to_handlers` internally, without Python interleaving).
 
 ---
 
@@ -410,9 +438,9 @@ virelai_core.workspace = true
 log.workspace = true
 
 [features]
-default = ["pyo3-runtime"]
-pyo3-runtime = ["dep:pyo3"]
-rustpython-runtime = ["dep:rustpython-vm"]
+default = ["pyo3"]
+pyo3 = ["dep:pyo3"]
+rustpython = ["dep:rustpython-vm"]
 
 [dependencies.pyo3]
 version = "0.23"
