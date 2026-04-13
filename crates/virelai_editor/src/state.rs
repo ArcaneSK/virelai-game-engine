@@ -1,1 +1,139 @@
 //! Editor state management.
+
+use std::path::PathBuf;
+
+use virelai_asset::catalog::AssetType;
+use virelai_core::Vector2;
+use virelai_scene::room::RoomDef;
+
+use crate::undo::UndoHistory;
+
+/// Identifies which entity is selected in the scene tree or viewport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectedEntity {
+    /// Layer by positional index (layers lack unique IDs; image paths may be shared).
+    Layer(usize),
+    /// Hotspot by id.
+    Hotspot(String),
+    /// Walk area by id.
+    WalkArea(String),
+    /// Exit by id.
+    Exit(String),
+    /// Walk-behind by image path (unique within room).
+    Walkbehind(String),
+}
+
+/// Current editing mode determines how viewport clicks are interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditMode {
+    Select,
+    PlaceHotspot,
+    EditWalkArea,
+    PlaceExit,
+    PlaceWalkbehind,
+}
+
+/// Which tab is active in the bottom panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomTab {
+    Console,
+    AssetBrowser,
+    AnimationPreview,
+    DialogGraph,
+}
+
+/// Central editor state. All mutable editor data lives here.
+pub struct EditorState {
+    // Room data
+    pub current_room: Option<RoomDef>,
+    pub current_room_path: Option<PathBuf>,
+    pub dirty: bool,
+
+    // Selection
+    pub selected_entity: Option<SelectedEntity>,
+    pub hover_entity: Option<SelectedEntity>,
+
+    // Edit mode
+    pub mode: EditMode,
+    pub drawing_rect: Option<(Vector2, Vector2)>,
+    pub drawing_polygon: Vec<(f32, f32)>,
+
+    // Viewport
+    pub camera_offset: Vector2,
+    pub zoom_level: f32,
+    pub grid_visible: bool,
+    pub snap_to_grid: bool,
+    pub grid_size: f32,
+
+    // Overlay visibility
+    pub show_hotspots: bool,
+    pub show_walkareas: bool,
+    pub show_exits: bool,
+    pub show_walkbehinds: bool,
+
+    // Undo
+    pub undo_history: UndoHistory,
+
+    // Bottom tabs
+    pub active_tab: BottomTab,
+    pub asset_browser_filter: AssetType,
+    pub selected_asset: Option<String>,
+
+    // Animation preview
+    pub anim_sheet_path: Option<String>,
+    pub anim_cell_width: u32,
+    pub anim_cell_height: u32,
+    pub anim_frame_rate: f32,
+    pub anim_playing: bool,
+    pub anim_current_frame: usize,
+    pub anim_elapsed: f32,
+
+    // Console
+    pub console_input: String,
+    pub console_output: Vec<String>,
+
+    // Dialog graph
+    pub dialog_graph_path: Option<String>,
+    pub dialog_graph_offset: Vector2,
+    pub dialog_graph_zoom: f32,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self {
+            current_room: None,
+            current_room_path: None,
+            dirty: false,
+            selected_entity: None,
+            hover_entity: None,
+            mode: EditMode::Select,
+            drawing_rect: None,
+            drawing_polygon: Vec::new(),
+            camera_offset: Vector2::ZERO,
+            zoom_level: 1.0,
+            grid_visible: false,
+            snap_to_grid: false,
+            grid_size: 8.0,
+            show_hotspots: true,
+            show_walkareas: true,
+            show_exits: true,
+            show_walkbehinds: true,
+            undo_history: UndoHistory::new(),
+            active_tab: BottomTab::Console,
+            asset_browser_filter: AssetType::Texture,
+            selected_asset: None,
+            anim_sheet_path: None,
+            anim_cell_width: 32,
+            anim_cell_height: 32,
+            anim_frame_rate: 10.0,
+            anim_playing: false,
+            anim_current_frame: 0,
+            anim_elapsed: 0.0,
+            console_input: String::new(),
+            console_output: Vec::new(),
+            dialog_graph_path: None,
+            dialog_graph_offset: Vector2::ZERO,
+            dialog_graph_zoom: 1.0,
+        }
+    }
+}
