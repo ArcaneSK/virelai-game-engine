@@ -392,6 +392,9 @@ fn render_viewport(ui: &mut egui::Ui, editor_state: &mut EditorState) {
         }
     }
 
+    // Draw overlays on top of the viewport background.
+    draw_overlays(&painter, viewport_rect, editor_state);
+
     // Show zoom level and camera info.
     let info_text = format!(
         "Zoom: {:.0}% | Camera: ({:.0}, {:.0})",
@@ -425,6 +428,356 @@ fn render_viewport(ui: &mut egui::Ui, editor_state: &mut EditorState) {
         viewport_rect.width(),
         viewport_rect.height(),
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Viewport overlays
+// ---------------------------------------------------------------------------
+
+/// Convert world coordinates to screen position for the viewport.
+fn world_to_screen_pos(
+    world: (f32, f32),
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    camera_offset: (f32, f32),
+) -> egui::Pos2 {
+    let sx = (world.0 - camera_offset.0) * zoom + viewport_rect.left();
+    let sy = (world.1 - camera_offset.1) * zoom + viewport_rect.top();
+    egui::pos2(sx, sy)
+}
+
+/// Draw all editor overlays: grid, hotspots, walk areas, exits, walk-to markers, selection handles.
+fn draw_overlays(painter: &egui::Painter, viewport_rect: egui::Rect, state: &EditorState) {
+    let zoom = state.zoom_level;
+    let cam = (state.camera_offset.x, state.camera_offset.y);
+
+    // Clip overlays to the viewport area.
+    let clip_painter = painter.with_clip_rect(viewport_rect);
+
+    // Grid (drawn first, behind everything else).
+    if state.grid_visible {
+        draw_grid(&clip_painter, viewport_rect, zoom, cam, state.grid_size);
+    }
+
+    let room = match &state.current_room {
+        Some(r) => r,
+        None => return,
+    };
+
+    // Walk areas (cyan polygon edges).
+    if state.show_walkareas {
+        for wa in &room.walk_areas {
+            draw_walk_area(&clip_painter, viewport_rect, zoom, cam, wa, state);
+        }
+    }
+
+    // Hotspots (green semi-transparent rectangles).
+    if state.show_hotspots {
+        for hs in &room.hotspots {
+            draw_hotspot(&clip_painter, viewport_rect, zoom, cam, hs, state);
+        }
+    }
+
+    // Exits (orange semi-transparent rectangles).
+    if state.show_exits {
+        for exit in &room.exits {
+            draw_exit(&clip_painter, viewport_rect, zoom, cam, exit, state);
+        }
+    }
+
+    // Selection handles.
+    if let Some(selected) = &state.selected_entity {
+        draw_selection_handles(&clip_painter, viewport_rect, zoom, cam, selected, room);
+    }
+}
+
+/// Draw a grid of gray lines.
+fn draw_grid(
+    painter: &egui::Painter,
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    camera_offset: (f32, f32),
+    grid_size: f32,
+) {
+    let grid_color = egui::Color32::from_white_alpha(30);
+    let stroke = egui::Stroke::new(1.0, grid_color);
+
+    let scaled_grid = grid_size * zoom;
+    if scaled_grid < 4.0 {
+        return; // Grid too dense to display.
+    }
+
+    // Compute visible world bounds.
+    let world_left = camera_offset.0;
+    let world_top = camera_offset.1;
+    let world_right = camera_offset.0 + viewport_rect.width() / zoom;
+    let world_bottom = camera_offset.1 + viewport_rect.height() / zoom;
+
+    // Vertical grid lines.
+    let start_x = (world_left / grid_size).floor() * grid_size;
+    let mut x = start_x;
+    while x <= world_right {
+        let screen = world_to_screen_pos((x, 0.0), viewport_rect, zoom, camera_offset);
+        painter.line_segment(
+            [
+                egui::pos2(screen.x, viewport_rect.top()),
+                egui::pos2(screen.x, viewport_rect.bottom()),
+            ],
+            stroke,
+        );
+        x += grid_size;
+    }
+
+    // Horizontal grid lines.
+    let start_y = (world_top / grid_size).floor() * grid_size;
+    let mut y = start_y;
+    while y <= world_bottom {
+        let screen = world_to_screen_pos((0.0, y), viewport_rect, zoom, camera_offset);
+        painter.line_segment(
+            [
+                egui::pos2(viewport_rect.left(), screen.y),
+                egui::pos2(viewport_rect.right(), screen.y),
+            ],
+            stroke,
+        );
+        y += grid_size;
+    }
+}
+
+/// Draw a hotspot as a green semi-transparent rectangle with label.
+fn draw_hotspot(
+    painter: &egui::Painter,
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    cam: (f32, f32),
+    hotspot: &virelai_scene::room::HotspotDef,
+    state: &EditorState,
+) {
+    let (x, y, w, h) = hotspot.region;
+    let tl = world_to_screen_pos((x, y), viewport_rect, zoom, cam);
+    let br = world_to_screen_pos((x + w, y + h), viewport_rect, zoom, cam);
+    let rect = egui::Rect::from_min_max(tl, br);
+
+    // Fill.
+    painter.rect_filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(0, 200, 0, 60),
+    );
+    // Border.
+    let is_selected = matches!(&state.selected_entity, Some(virelai_editor::state::SelectedEntity::Hotspot(id)) if *id == hotspot.id);
+    let border_color = if is_selected {
+        egui::Color32::from_rgb(100, 255, 100)
+    } else {
+        egui::Color32::from_rgb(0, 200, 0)
+    };
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, border_color), egui::StrokeKind::Outside);
+
+    // Label.
+    painter.text(
+        egui::pos2(tl.x + 2.0, tl.y + 2.0),
+        egui::Align2::LEFT_TOP,
+        &hotspot.id,
+        egui::FontId::proportional(11.0),
+        egui::Color32::WHITE,
+    );
+
+    // Walk-to marker (yellow cross).
+    if let Some(walk_to) = hotspot.walk_to {
+        let wt = world_to_screen_pos(walk_to, viewport_rect, zoom, cam);
+        let cross_size = 6.0;
+        let cross_color = egui::Color32::YELLOW;
+        let cross_stroke = egui::Stroke::new(2.0, cross_color);
+        painter.line_segment(
+            [
+                egui::pos2(wt.x - cross_size, wt.y),
+                egui::pos2(wt.x + cross_size, wt.y),
+            ],
+            cross_stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(wt.x, wt.y - cross_size),
+                egui::pos2(wt.x, wt.y + cross_size),
+            ],
+            cross_stroke,
+        );
+    }
+}
+
+/// Draw an exit as an orange semi-transparent rectangle with label.
+fn draw_exit(
+    painter: &egui::Painter,
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    cam: (f32, f32),
+    exit: &virelai_scene::room::ExitDef,
+    state: &EditorState,
+) {
+    let (x, y, w, h) = exit.region;
+    let tl = world_to_screen_pos((x, y), viewport_rect, zoom, cam);
+    let br = world_to_screen_pos((x + w, y + h), viewport_rect, zoom, cam);
+    let rect = egui::Rect::from_min_max(tl, br);
+
+    // Fill.
+    painter.rect_filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(255, 140, 0, 60),
+    );
+    // Border.
+    let is_selected = matches!(&state.selected_entity, Some(virelai_editor::state::SelectedEntity::Exit(id)) if *id == exit.id);
+    let border_color = if is_selected {
+        egui::Color32::from_rgb(255, 200, 100)
+    } else {
+        egui::Color32::from_rgb(255, 140, 0)
+    };
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, border_color), egui::StrokeKind::Outside);
+
+    // Label.
+    let label = format!("{} -> {}", exit.id, exit.target_room);
+    painter.text(
+        egui::pos2(tl.x + 2.0, tl.y + 2.0),
+        egui::Align2::LEFT_TOP,
+        &label,
+        egui::FontId::proportional(11.0),
+        egui::Color32::WHITE,
+    );
+}
+
+/// Draw a walk area as cyan polygon edges with label.
+fn draw_walk_area(
+    painter: &egui::Painter,
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    cam: (f32, f32),
+    walk_area: &virelai_scene::room::WalkAreaDef,
+    state: &EditorState,
+) {
+    let points: Vec<egui::Pos2> = walk_area
+        .polygon
+        .iter()
+        .map(|&p| world_to_screen_pos(p, viewport_rect, zoom, cam))
+        .collect();
+
+    if points.len() < 2 {
+        return;
+    }
+
+    let is_selected = matches!(&state.selected_entity, Some(virelai_editor::state::SelectedEntity::WalkArea(id)) if *id == walk_area.id);
+    let line_color = if is_selected {
+        egui::Color32::from_rgb(150, 255, 255)
+    } else {
+        egui::Color32::LIGHT_BLUE
+    };
+    let stroke = egui::Stroke::new(1.5, line_color);
+
+    // Draw polygon edges.
+    for i in 0..points.len() {
+        let j = (i + 1) % points.len();
+        painter.line_segment([points[i], points[j]], stroke);
+    }
+
+    // Semi-transparent fill.
+    if points.len() >= 3 {
+        let fill = egui::Color32::from_rgba_unmultiplied(0, 180, 220, 30);
+        painter.add(egui::Shape::convex_polygon(points.clone(), fill, egui::Stroke::NONE));
+    }
+
+    // Label at centroid.
+    if !walk_area.polygon.is_empty() {
+        let cx: f32 = walk_area.polygon.iter().map(|p| p.0).sum::<f32>()
+            / walk_area.polygon.len() as f32;
+        let cy: f32 = walk_area.polygon.iter().map(|p| p.1).sum::<f32>()
+            / walk_area.polygon.len() as f32;
+        let label_pos = world_to_screen_pos((cx, cy), viewport_rect, zoom, cam);
+        painter.text(
+            label_pos,
+            egui::Align2::CENTER_CENTER,
+            &walk_area.id,
+            egui::FontId::proportional(11.0),
+            egui::Color32::from_rgb(0, 220, 220),
+        );
+    }
+}
+
+/// Draw selection handles (blue corner squares) on the selected entity's bounding rect.
+fn draw_selection_handles(
+    painter: &egui::Painter,
+    viewport_rect: egui::Rect,
+    zoom: f32,
+    cam: (f32, f32),
+    selected: &virelai_editor::state::SelectedEntity,
+    room: &virelai_scene::room::RoomDef,
+) {
+    use virelai_editor::state::SelectedEntity;
+
+    // Get the bounding rect of the selected entity in world space.
+    let bounds: Option<(f32, f32, f32, f32)> = match selected {
+        SelectedEntity::Hotspot(id) => room
+            .hotspots
+            .iter()
+            .find(|h| h.id == *id)
+            .map(|h| h.region),
+        SelectedEntity::Exit(id) => room
+            .exits
+            .iter()
+            .find(|e| e.id == *id)
+            .map(|e| e.region),
+        SelectedEntity::WalkArea(id) => room
+            .walk_areas
+            .iter()
+            .find(|wa| wa.id == *id)
+            .and_then(|wa| polygon_bounds(&wa.polygon)),
+        SelectedEntity::Layer(_) | SelectedEntity::Walkbehind(_) => None,
+    };
+
+    let Some((x, y, w, h)) = bounds else { return };
+
+    let handle_size = 6.0;
+    let handle_color = egui::Color32::from_rgb(80, 140, 255);
+
+    // Four corners.
+    let corners = [
+        (x, y),
+        (x + w, y),
+        (x, y + h),
+        (x + w, y + h),
+    ];
+
+    for &corner in &corners {
+        let screen = world_to_screen_pos(corner, viewport_rect, zoom, cam);
+        let half = handle_size / 2.0;
+        let handle_rect = egui::Rect::from_min_max(
+            egui::pos2(screen.x - half, screen.y - half),
+            egui::pos2(screen.x + half, screen.y + half),
+        );
+        painter.rect_filled(handle_rect, 0.0, handle_color);
+        painter.rect_stroke(
+            handle_rect,
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::WHITE),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// Compute axis-aligned bounding box of a polygon. Returns (x, y, w, h).
+fn polygon_bounds(polygon: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
+    if polygon.is_empty() {
+        return None;
+    }
+    let min_x = polygon.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+    let min_y = polygon.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+    let max_x = polygon
+        .iter()
+        .map(|p| p.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = polygon
+        .iter()
+        .map(|p| p.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    Some((min_x, min_y, max_x - min_x, max_y - min_y))
 }
 
 fn main() {
