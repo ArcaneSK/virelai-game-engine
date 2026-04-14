@@ -9,6 +9,14 @@ use virelai_scene::room::RoomDef;
 
 use crate::undo::UndoHistory;
 
+/// Cached folder tree node for the asset browser.
+#[derive(Debug, Clone)]
+pub struct FolderNode {
+    pub name: String,
+    pub path: PathBuf,
+    pub children: Vec<FolderNode>,
+}
+
 /// Identifies which entity is selected in the scene tree or viewport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectedEntity {
@@ -32,6 +40,13 @@ pub enum EditMode {
     EditWalkArea,
     PlaceExit,
     PlaceWalkbehind,
+}
+
+/// Top-level editor mode — whether we are on the welcome screen or editing a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorMode {
+    Welcome,
+    Project,
 }
 
 /// Which tab is active in the bottom panel.
@@ -120,6 +135,29 @@ pub struct EditorState {
     pub save_as_input: String,
     pub show_unsaved_changes_dialog: bool,
     pub pending_close: bool,
+
+    // Project management
+    pub editor_mode: EditorMode,
+    pub project_context: Option<virelai_project::context::ProjectContext>,
+    pub recent_projects: virelai_project::recent_projects::RecentProjectsList,
+
+    // Asset browser folder navigation
+    pub current_folder: std::path::PathBuf,
+    pub folder_tree_expanded: std::collections::HashSet<std::path::PathBuf>,
+    pub cached_folder_tree: Option<FolderNode>,
+    pub drag_payload: Option<String>,
+
+    // Welcome screen
+    pub new_project_name: String,
+    pub new_project_path: String,
+
+    // File picker
+    pub show_file_picker: bool,
+    pub pending_open_project: Option<std::path::PathBuf>,
+
+    // Project menu dialogs
+    pub show_new_project_dialog: bool,
+    pub show_project_settings: bool,
 }
 
 impl Default for EditorState {
@@ -171,6 +209,22 @@ impl Default for EditorState {
             save_as_input: String::new(),
             show_unsaved_changes_dialog: false,
             pending_close: false,
+            editor_mode: EditorMode::Welcome,
+            project_context: None,
+            recent_projects: virelai_project::recent_projects::RecentProjectsList::default(),
+            current_folder: std::path::PathBuf::new(),
+            folder_tree_expanded: std::collections::HashSet::new(),
+            cached_folder_tree: None,
+            drag_payload: None,
+            new_project_name: String::new(),
+            new_project_path: std::env::current_dir()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            show_file_picker: false,
+            pending_open_project: None,
+            show_new_project_dialog: false,
+            show_project_settings: false,
         }
     }
 }

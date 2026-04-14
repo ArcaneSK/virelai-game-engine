@@ -49,6 +49,7 @@ serde_json = "1"
 notify = { version = "7", default-features = false, features = ["macos_kqueue"] }
 zstd = "0.13"
 clap = { version = "4", features = ["derive"] }
+dirs = "5"
 serde = { version = "1", features = ["derive"] }
 ron = "0.8"
 kira = "0.12"

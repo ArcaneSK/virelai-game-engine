@@ -58,9 +58,24 @@ Virelai is organized as a Cargo workspace with 16 crates:
 | `virelai_editor` | Scene editor logic (state, undo/redo, panels, I/O) |
 | `virelai_editor_bin` | Standalone editor application (egui + wgpu) |
 
+## Creating a New Project
+
+```bash
+virelai new my-adventure
+```
+
+Creates a complete project directory with:
+- `project.toml` — project configuration
+- `data/rooms/start.ron` — starter room with walk area
+- `locales/en.toml` — starter string table
+- Standard directories: art/, audio/, dialogs/, scripts/, plugins/, saves/
+
 ## CLI Commands
 
 ```bash
+# Create a new project
+virelai new <name>
+
 # Run the game
 virelai run [--project <path>] [--release]
 
@@ -316,6 +331,20 @@ Opened with Escape. Tabs:
 ## Scene Editor
 
 Launch: `cargo run -p virelai_editor_bin`
+
+On startup, the editor shows the **Welcome screen** — no `--project` argument is required. From there you can:
+- **New Project** — type a project name and click Create to scaffold a new project
+- **Recent Projects** — click any previously opened project to reopen it
+- **Open Other** — opens a native file dialog to browse for a `project.toml`
+
+Once a project is open, the start room is loaded automatically and the window title reflects the current state: `Virelai Editor — ProjectName — room.ron *` (the `*` indicates unsaved changes).
+
+### Asset Browser
+
+The Asset Browser (bottom tab) provides full folder navigation:
+- **Folder tree** — browse the project directory hierarchy
+- **OS file drop** — drag files from Explorer into the editor to import them into the correct subfolder automatically
+- **Internal drag-and-drop** — drag an asset from the browser to an inspector field to assign it
 
 ### Layout
 

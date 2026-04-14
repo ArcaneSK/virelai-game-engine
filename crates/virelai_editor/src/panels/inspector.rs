@@ -5,6 +5,11 @@ use crate::undo::{EditCommand, UndoHistory};
 
 /// Draw the inspector right panel.
 pub fn show_inspector(ctx: &egui::Context, state: &mut EditorState) {
+    // Clear drag payload on pointer release (global safety net).
+    if state.drag_payload.is_some() && ctx.input(|i| i.pointer.any_released()) {
+        state.drag_payload = None;
+    }
+
     #[allow(deprecated)]
     egui::SidePanel::right("inspector")
         .default_width(280.0)
@@ -139,11 +144,22 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
 
     ui.separator();
 
-    // Dialog ref.
+    // Dialog ref (with drag-drop support for .toml in dialogs/).
     ui.horizontal(|ui| {
         ui.label("Dialog:");
         let old = cur_dialog_ref.clone();
-        if ui.text_edit_singleline(&mut cur_dialog_ref).lost_focus() {
+
+        // Check for drag-drop.
+        if let Some(dropped) = drop_target_field(ui, &state.drag_payload, |p| {
+            p.ends_with(".toml") && p.contains("dialogs")
+        }) {
+            cur_dialog_ref = dropped;
+            let old_opt = if old.is_empty() { None } else { Some(old.clone()) };
+            let new_opt = Some(cur_dialog_ref.clone());
+            if old_opt != new_opt {
+                commit_optional_string_field(state, &id, "dialog_ref", &old_opt, &new_opt);
+            }
+        } else if ui.text_edit_singleline(&mut cur_dialog_ref).lost_focus() {
             let old_opt = if old.is_empty() { None } else { Some(old) };
             let new_opt = if cur_dialog_ref.is_empty() {
                 None
@@ -156,11 +172,21 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
         }
     });
 
-    // Pickup item.
+    // Pickup item (with drag-drop support for .toml in data/items/).
     ui.horizontal(|ui| {
         ui.label("Pickup:");
         let old = cur_pickup_item.clone();
-        if ui.text_edit_singleline(&mut cur_pickup_item).lost_focus() {
+
+        if let Some(dropped) = drop_target_field(ui, &state.drag_payload, |p| {
+            p.ends_with(".toml") && p.contains("items")
+        }) {
+            cur_pickup_item = dropped;
+            let old_opt = if old.is_empty() { None } else { Some(old.clone()) };
+            let new_opt = Some(cur_pickup_item.clone());
+            if old_opt != new_opt {
+                commit_optional_string_field(state, &id, "pickup_item", &old_opt, &new_opt);
+            }
+        } else if ui.text_edit_singleline(&mut cur_pickup_item).lost_focus() {
             let old_opt = if old.is_empty() { None } else { Some(old) };
             let new_opt = if cur_pickup_item.is_empty() {
                 None
@@ -173,11 +199,21 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
         }
     });
 
-    // Script hooks.
+    // Script hooks (with drag-drop support for .py files).
     ui.horizontal(|ui| {
         ui.label("Script hooks:");
         let old = cur_script_hooks.clone();
-        if ui.text_edit_singleline(&mut cur_script_hooks).lost_focus() {
+
+        if let Some(dropped) = drop_target_field(ui, &state.drag_payload, |p| {
+            p.ends_with(".py")
+        }) {
+            cur_script_hooks = dropped;
+            let old_opt = if old.is_empty() { None } else { Some(old.clone()) };
+            let new_opt = Some(cur_script_hooks.clone());
+            if old_opt != new_opt {
+                commit_optional_string_field(state, &id, "script_hooks", &old_opt, &new_opt);
+            }
+        } else if ui.text_edit_singleline(&mut cur_script_hooks).lost_focus() {
             let old_opt = if old.is_empty() { None } else { Some(old) };
             let new_opt = if cur_script_hooks.is_empty() {
                 None
@@ -435,10 +471,24 @@ fn show_layer_inspector(ui: &mut egui::Ui, state: &mut EditorState, idx: usize) 
     ui.label(format!("Layer {}", idx));
     ui.separator();
 
-    // Image (read-only display).
+    // Image (read-only display, accepts .png drag-drop).
     ui.horizontal(|ui| {
         ui.label("Image:");
-        ui.label(&cur_image);
+        if let Some(dropped) = drop_target_field(ui, &state.drag_payload, |p| {
+            p.ends_with(".png") || p.ends_with(".jpg") || p.ends_with(".webp")
+        }) {
+            // Update the layer image path.
+            if let Some(room) = &mut state.current_room {
+                if let Some(layer) = room.layers.get_mut(idx) {
+                    let old_image = layer.image.clone();
+                    layer.image = dropped;
+                    log::info!("Layer {idx} image changed: {old_image} -> {}", layer.image);
+                    state.dirty = true;
+                }
+            }
+        } else {
+            ui.label(&cur_image);
+        }
     });
 
     // Scroll factor.
@@ -760,4 +810,52 @@ fn parse_tag_list(s: &str) -> Vec<String> {
 enum VertexAction {
     Delete(usize, usize, (f32, f32)),
     Add(usize, usize, (f32, f32)),
+}
+
+/// Show a drop-target zone for a field. If a compatible drag payload is active and
+/// the mouse is released over this zone, returns the dropped path.
+/// Highlights the area when a compatible payload is hovering.
+fn drop_target_field(
+    ui: &mut egui::Ui,
+    drag_payload: &Option<String>,
+    is_compatible: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let payload = match drag_payload {
+        Some(p) if is_compatible(p) => p.clone(),
+        _ => return None,
+    };
+
+    // Reserve a small interactive area for the drop target.
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 18.0),
+        egui::Sense::hover(),
+    );
+
+    let is_hovering = response.hovered();
+
+    // Draw highlight when a compatible payload is hovering.
+    let bg_color = if is_hovering {
+        egui::Color32::from_rgba_premultiplied(80, 140, 255, 60)
+    } else {
+        egui::Color32::from_rgba_premultiplied(80, 140, 255, 25)
+    };
+    ui.painter().rect_filled(rect, 2.0, bg_color);
+    ui.painter().text(
+        rect.left_center() + egui::vec2(4.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        format!("\u{2B07} Drop: {}", payload),
+        egui::FontId::proportional(11.0),
+        if is_hovering {
+            egui::Color32::WHITE
+        } else {
+            egui::Color32::LIGHT_GRAY
+        },
+    );
+
+    // Check for drop (pointer released while hovering).
+    if is_hovering && ui.input(|i| i.pointer.any_released()) {
+        return Some(payload);
+    }
+
+    None
 }

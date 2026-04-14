@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui_wgpu::ScreenDescriptor;
 use virelai_editor::interaction::entity_at_point;
-use virelai_editor::state::{BottomTab, EditMode, EditorState, SelectedEntity};
+use virelai_editor::state::{BottomTab, EditMode, EditorMode, EditorState, SelectedEntity};
 use virelai_editor::undo::{EditCommand, UndoHistory};
 use virelai_scene::room::{ExitDef, HotspotDef, WalkAreaDef, WalkbehindDef};
 use winit::application::ApplicationHandler;
@@ -33,14 +33,6 @@ struct EditorApp {
 }
 
 impl EditorApp {
-    fn new() -> Self {
-        Self {
-            window: None,
-            gpu: None,
-            editor_state: EditorState::default(),
-        }
-    }
-
     /// Initialize wgpu and egui once the window is available.
     fn init_gpu(&mut self, window: Arc<Window>) {
         let size = window.inner_size();
@@ -148,6 +140,22 @@ impl EditorApp {
         let full_output = gpu.egui_ctx.run(raw_input, |ctx| {
             run_editor_ui(ctx, &mut self.editor_state);
         });
+
+        // --- Post-frame: handle blocking file picker and project open ---
+        // The rfd file dialog is blocking so it must run outside egui_ctx.run().
+        if self.editor_state.show_file_picker {
+            self.editor_state.show_file_picker = false;
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("TOML", &["toml"])
+                .pick_file()
+            {
+                self.editor_state.pending_open_project = Some(path);
+            }
+        }
+
+        if let Some(project_path) = self.editor_state.pending_open_project.take() {
+            load_project_into_state(&mut self.editor_state, &project_path);
+        }
 
         // Handle platform output (cursor, clipboard, etc.).
         gpu.egui_state
@@ -296,6 +304,51 @@ impl ApplicationHandler for EditorApp {
                     window.request_redraw();
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                let target = if self.editor_state.current_folder.exists()
+                    && self.editor_state.editor_mode == EditorMode::Project
+                {
+                    Some(self.editor_state.current_folder.clone())
+                } else {
+                    auto_detect_drop_folder(&path, &self.editor_state)
+                };
+
+                if let Some(target_dir) = target {
+                    let filename = path.file_name().unwrap_or_default();
+                    let dest = target_dir.join(filename);
+                    match std::fs::copy(&path, &dest) {
+                        Ok(_) => {
+                            log::info!("Imported: {} -> {}", path.display(), dest.display());
+                            // Rescan asset catalog.
+                            if let Some(ctx) = &self.editor_state.project_context {
+                                let scan_dirs = virelai_asset::catalog::ScanDirs {
+                                    project_root: ctx.root().to_path_buf(),
+                                    rooms: ctx.rooms_dir(),
+                                    dialogs: ctx.dialogs_dir(),
+                                    items: ctx.items_dir(),
+                                    art: ctx.art_dir(),
+                                    audio: ctx.audio_dir(),
+                                    scripts: ctx.scripts_dir(),
+                                    plugins: ctx.plugins_dir(),
+                                    locales: ctx.locales_dir(),
+                                };
+                                let catalog =
+                                    virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+                                self.editor_state.asset_entries =
+                                    catalog.all_entries().to_vec();
+                            }
+                            // Rebuild folder cache.
+                            virelai_editor::panels::asset_browser::rebuild_folder_cache(
+                                &mut self.editor_state,
+                            );
+                        }
+                        Err(e) => log::warn!("Failed to import {}: {e}", path.display()),
+                    }
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             _ => {}
         }
     }
@@ -304,15 +357,44 @@ impl ApplicationHandler for EditorApp {
 /// Build the editor UI using egui.
 #[allow(deprecated)]
 fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
-    // --- Dirty tracking: update window title (Task 17) ---
+    // --- Welcome mode: show welcome screen only ---
+    if editor_state.editor_mode == EditorMode::Welcome {
+        // Minimal menu bar in welcome mode.
+        egui::TopBottomPanel::top("menu_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Quit").clicked() {
+                        std::process::exit(0);
+                    }
+                });
+            });
+        });
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            "Virelai Editor".to_string(),
+        ));
+
+        virelai_editor::welcome_screen::show_welcome_screen(ctx, editor_state);
+        return;
+    }
+
+    // --- Project mode below ---
+
+    // --- Dirty tracking: update window title ---
     {
-        let room_label = editor_state
-            .current_room
+        let project_name = editor_state
+            .project_context
             .as_ref()
-            .map(|r| r.id.as_str())
-            .unwrap_or("(no room)");
-        let dirty_marker = if editor_state.dirty { " *" } else { "" };
-        let title = format!("Virelai Editor - {room_label}{dirty_marker}");
+            .map(|pc| pc.project_name().to_string())
+            .unwrap_or_else(|| "Untitled".to_string());
+        let room_name = editor_state
+            .current_room_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("No room");
+        let dirty = if editor_state.dirty { " *" } else { "" };
+        let title = format!("Virelai Editor \u{2014} {project_name} \u{2014} {room_name}{dirty}");
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
@@ -361,6 +443,57 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
                     } else {
                         std::process::exit(0);
                     }
+                }
+            });
+            ui.menu_button("Project", |ui| {
+                if ui.button("New Project...").clicked() {
+                    editor_state.show_new_project_dialog = true;
+                    ui.close_menu();
+                }
+                if ui.button("Open Project...").clicked() {
+                    editor_state.show_file_picker = true;
+                    ui.close_menu();
+                }
+                ui.menu_button("Recent Projects", |ui| {
+                    let projects: Vec<_> = editor_state.recent_projects.list().to_vec();
+                    if projects.is_empty() {
+                        ui.label("(none)");
+                    } else {
+                        for project in &projects {
+                            let exists = std::path::Path::new(&project.path).exists();
+                            let label = if exists {
+                                project.name.clone()
+                            } else {
+                                format!("{} (missing)", project.name)
+                            };
+                            let btn = ui.add_enabled(exists, egui::Button::new(label));
+                            if btn.clicked() {
+                                editor_state.pending_open_project =
+                                    Some(std::path::PathBuf::from(&project.path));
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Project Settings").clicked() {
+                    editor_state.show_project_settings = true;
+                    ui.close_menu();
+                }
+                if ui.button("Close Project").clicked() {
+                    if editor_state.dirty {
+                        editor_state.show_unsaved_changes_dialog = true;
+                        // pending_close handled by existing unsaved dialog
+                    } else {
+                        editor_state.editor_mode = EditorMode::Welcome;
+                        editor_state.current_room = None;
+                        editor_state.current_room_path = None;
+                        editor_state.project_context = None;
+                        editor_state.project_path = None;
+                        editor_state.rooms_dir = None;
+                        editor_state.asset_entries.clear();
+                    }
+                    ui.close_menu();
                 }
             });
             ui.menu_button("Edit", |ui| {
@@ -466,6 +599,8 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     show_open_room_dialog(ctx, editor_state);
     show_save_as_dialog(ctx, editor_state);
     show_unsaved_changes_dialog(ctx, editor_state);
+    show_new_project_dialog(ctx, editor_state);
+    show_project_settings_window(ctx, editor_state);
 }
 
 // ---------------------------------------------------------------------------
@@ -586,6 +721,73 @@ fn delete_selected_entity(state: &mut EditorState) {
 // Save/Load helpers (Task 17)
 // ---------------------------------------------------------------------------
 
+/// Load a project from a project.toml path into editor state.
+///
+/// Sets up ProjectContext, scans the asset catalog, populates state fields,
+/// and switches to Project mode.
+fn load_project_into_state(state: &mut EditorState, project_toml_path: &std::path::Path) {
+    match virelai_project::context::ProjectContext::load(project_toml_path) {
+        Ok(ctx) => {
+            let scan_dirs = virelai_asset::catalog::ScanDirs {
+                project_root: ctx.root().to_path_buf(),
+                rooms: ctx.rooms_dir(),
+                dialogs: ctx.dialogs_dir(),
+                items: ctx.items_dir(),
+                art: ctx.art_dir(),
+                audio: ctx.audio_dir(),
+                scripts: ctx.scripts_dir(),
+                plugins: ctx.plugins_dir(),
+                locales: ctx.locales_dir(),
+            };
+            let catalog = virelai_asset::catalog::AssetCatalog::scan(&scan_dirs);
+            state.asset_entries = catalog.all_entries().to_vec();
+            state.project_path = Some(ctx.root().to_path_buf());
+            state.rooms_dir = Some(ctx.rooms_dir());
+            state.current_folder = ctx.root().to_path_buf();
+
+            // Add to recent projects
+            let name = ctx.project_name().to_string();
+            let path_str = project_toml_path.to_string_lossy().to_string();
+            state.recent_projects.add(&name, &path_str);
+            let _ = state.recent_projects.save();
+
+            // Auto-load the start room.
+            let start_room_name = ctx.start_room().to_string();
+            let rooms_dir = ctx.rooms_dir();
+
+            state.project_context = Some(ctx);
+            state.editor_mode = EditorMode::Project;
+            state.current_room = None;
+            state.current_room_path = None;
+            state.dirty = false;
+            state.selected_entity = None;
+            state.undo_history = virelai_editor::undo::UndoHistory::new();
+            virelai_editor::panels::asset_browser::rebuild_folder_cache(state);
+            log::info!("Loaded project from {}", project_toml_path.display());
+
+            // Try to open the start room automatically.
+            let start_room_path = rooms_dir.join(format!("{start_room_name}.ron"));
+            if start_room_path.exists() {
+                match virelai_editor::io::load_room(&start_room_path) {
+                    Ok(room) => {
+                        state.current_room = Some(room);
+                        state.current_room_path = Some(start_room_path);
+                        log::info!("Auto-opened start room: {start_room_name}");
+                    }
+                    Err(e) => {
+                        log::warn!("Could not auto-open start room '{start_room_name}': {e}");
+                    }
+                }
+            } else {
+                log::info!("Start room '{start_room_name}.ron' not found; skipping auto-open");
+            }
+        }
+        Err(e) => {
+            log::error!("Failed to load project: {e}");
+        }
+    }
+}
+
 fn save_current_room(state: &mut EditorState) {
     if let (Some(room), Some(path)) = (&state.current_room, &state.current_room_path) {
         match virelai_editor::io::save_room(room, path) {
@@ -623,6 +825,46 @@ fn spawn_play(state: &EditorState) {
         Ok(_) => log::info!("Launched game process"),
         Err(e) => log::error!("Failed to launch game: {e}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// OS file drop auto-detect
+// ---------------------------------------------------------------------------
+
+/// Map a file extension to the appropriate project subdirectory for auto-import.
+fn auto_detect_drop_folder(
+    path: &std::path::Path,
+    state: &EditorState,
+) -> Option<std::path::PathBuf> {
+    let project_root = state.project_path.as_ref()?;
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+
+    let sub = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => Some("art"),
+        "ogg" | "wav" | "mp3" | "flac" => Some("audio"),
+        "ron" => Some("data/rooms"),
+        "py" => Some("scripts"),
+        _ => {
+            log::warn!(
+                "Rejected drop of {}: unsupported extension .{}",
+                path.display(),
+                ext
+            );
+            None
+        }
+    };
+
+    sub.map(|s| {
+        let dir = project_root.join(s);
+        if !dir.exists() {
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        dir
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +1054,97 @@ fn show_unsaved_changes_dialog(ctx: &egui::Context, state: &mut EditorState) {
                 }
             });
         });
+}
+
+fn show_new_project_dialog(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_new_project_dialog {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("New Project")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.text_edit_singleline(&mut state.new_project_name);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Location:");
+                ui.text_edit_singleline(&mut state.new_project_path);
+            });
+            ui.horizontal(|ui| {
+                let name = state.new_project_name.trim().to_string();
+                let path = state.new_project_path.trim().to_string();
+                let enabled = !name.is_empty() && !path.is_empty();
+                if ui
+                    .add_enabled(enabled, egui::Button::new("Create"))
+                    .clicked()
+                {
+                    let parent = std::path::Path::new(&path);
+                    match virelai_project::scaffold::scaffold_project(&name, parent) {
+                        Ok(project_dir) => {
+                            let project_toml = project_dir.join("project.toml");
+                            state
+                                .recent_projects
+                                .add(&name, &project_toml.to_string_lossy());
+                            let _ = state.recent_projects.save();
+                            state.pending_open_project = Some(project_toml);
+                            state.show_new_project_dialog = false;
+                        }
+                        Err(e) => {
+                            log::error!("Failed to scaffold project: {e}");
+                        }
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    state.show_new_project_dialog = false;
+                }
+            });
+        });
+
+    if !open {
+        state.show_new_project_dialog = false;
+    }
+}
+
+fn show_project_settings_window(ctx: &egui::Context, state: &mut EditorState) {
+    if !state.show_project_settings {
+        return;
+    }
+
+    let mut open = true;
+    egui::Window::new("Project Settings")
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            if let Some(pc) = &state.project_context {
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    ui.label(pc.project_name());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Version:");
+                    ui.label(pc.project_version());
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Path:");
+                    ui.label(pc.root().display().to_string());
+                });
+            } else {
+                ui.label("No project loaded.");
+            }
+            if ui.button("Close").clicked() {
+                state.show_project_settings = false;
+            }
+        });
+
+    if !open {
+        state.show_project_settings = false;
+    }
 }
 
 /// Render the viewport area with room background, pan, and zoom.
@@ -1621,9 +1954,72 @@ fn main() {
 
     log::info!("Starting Virelai Scene Editor");
 
+    // Parse --project from command line
+    let project_path: Option<String> = {
+        let args: Vec<String> = std::env::args().collect();
+        let mut project = None;
+        for i in 0..args.len() {
+            if args[i] == "--project" {
+                if let Some(path) = args.get(i + 1) {
+                    project = Some(path.clone());
+                }
+            }
+        }
+        project
+    };
+
+    let mut initial_state = EditorState {
+        recent_projects: virelai_project::recent_projects::RecentProjectsList::load(),
+        ..EditorState::default()
+    };
+
+    if let Some(ref path_str) = project_path {
+        let project_toml = std::path::PathBuf::from(path_str);
+        match virelai_project::context::ProjectContext::load(&project_toml) {
+            Ok(ctx) => {
+                use virelai_asset::catalog::{AssetCatalog, ScanDirs};
+
+                log::info!(
+                    "Editor loaded project: {} v{}",
+                    ctx.project_name(),
+                    ctx.project_version()
+                );
+
+                let scan_dirs = ScanDirs {
+                    project_root: ctx.root().to_path_buf(),
+                    rooms: ctx.rooms_dir(),
+                    dialogs: ctx.dialogs_dir(),
+                    items: ctx.items_dir(),
+                    art: ctx.art_dir(),
+                    audio: ctx.audio_dir(),
+                    scripts: ctx.scripts_dir(),
+                    plugins: ctx.plugins_dir(),
+                    locales: ctx.locales_dir(),
+                };
+                let catalog = AssetCatalog::scan(&scan_dirs);
+
+                initial_state.project_path = Some(ctx.root().to_path_buf().join("project.toml"));
+                initial_state.rooms_dir = Some(ctx.rooms_dir());
+                initial_state.asset_entries = catalog.all_entries().to_vec();
+                initial_state.editor_mode = EditorMode::Project;
+                initial_state.project_context = Some(ctx);
+            }
+            Err(e) => {
+                log::warn!("Failed to load project '{}': {e}", path_str);
+                initial_state.editor_mode = EditorMode::Welcome;
+            }
+        }
+    } else {
+        initial_state.editor_mode = EditorMode::Welcome;
+    }
+
     let event_loop = EventLoop::new().expect("Failed to create event loop");
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = EditorApp::new();
+    let mut app = EditorApp {
+        window: None,
+        gpu: None,
+        editor_state: initial_state,
+    };
     event_loop.run_app(&mut app).expect("Event loop error");
 }
