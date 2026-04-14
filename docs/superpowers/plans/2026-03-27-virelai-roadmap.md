@@ -65,6 +65,24 @@ Each phase produces working, testable software. Phases are sequential — each b
 
 ## Phase 11: Voice & TTS
 **Crates:** `virelai_voice` (or extension of `virelai_audio` + `virelai_ai`)
-**Milestone:** Per-character voice profiles with unique voices. TTS integration for AI-generated dialog nodes (API-based: ElevenLabs, OpenAI TTS, or similar). Pre-recorded voice playback with text-audio sync. Lip-sync support (Rhubarb format). Voice selection configurable per character in dialog TOML files. Embedded TTS engine support for offline play.
+**Milestone:** Per-character voice profiles with unique voices. TTS integration for AI-generated dialog nodes (preferred locally generated with a highly efficient cutting edge open TTS model, but fallbacl option - API-based: ElevenLabs, OpenAI TTS, or similar). Pre-recorded voice playback with text-audio sync. Lip-sync support (Rhubarb format). Voice selection configurable per character in dialog TOML files. Embedded TTS engine support for offline play.
 **Depends on:** Phase 6, Phase 3 (audio)
 **Design goals:** Fast and reliable voice synthesis. Wide range of distinct voices so every NPC sounds unique. Built-in to the engine, not a plugin — voice is a first-class feature.
+
+## Phase 12: Lighting, Particles & Effects
+**Crates:** `virelai_lighting` (new), extensions to `virelai_render`, `virelai_script`
+**Milestone:** Full 2D lighting system with ambient room tint, point lights (candles, torches, lamps) with configurable radius, color, intensity, and falloff curves. Lights illuminate characters and objects as they pass through — sprites brighten and tint in the light cone. Glow/bloom effects with soft halos around light sources. Particle system for sparks, embers, dust, fire, magic effects attached to lights or standalone. Animated lights (flicker, pulse, color shift) and scriptable lights (Python controls position, color, intensity, on/off). Shadow regions and dynamic shadow casting from walk-behind objects. Day/night cycle with global ambient transitions. Light map rendered as a separate pass with additive/multiplicative blending over the scene.
+**Depends on:** Phase 2 (Rendering), Phase 8 (Python Scripting)
+**Details:**
+- Light map pass: second wgpu render target composited over the scene via blend modes
+- Point lights rendered as soft circular gradients with configurable falloff (linear, quadratic, custom curve)
+- Characters passing through lights get illuminated — sprite tint changes based on nearby light sources
+- Particle emitter system: attach to lights (torch sparks, candle embers) or place standalone (dust motes, rain, snow, magic sparkles)
+- Particle properties: lifetime, velocity, gravity, size over time, color over time, emission rate, spread angle
+- Lights defined in room RON files: position, color, radius, intensity, falloff, flicker parameters
+- Python scripting: `ctx.lights.create()`, `ctx.lights.set_position()`, `ctx.lights.set_color()`, `ctx.lights.set_intensity()`, `ctx.lights.animate()`, `ctx.particles.emit()`
+- Editor integration: place lights visually in the viewport, preview light radius and color, adjust falloff curves in inspector
+- Day/night: global ambient color that transitions over time or via script triggers, affects all lights
+- Ambient light per room: base tint/brightness set in room definition (warm tavern orange, cold blue moonlight)
+- Shadow regions: areas behind walkbehind objects that block light, creating dark patches
+- Performance: light map resolution can be lower than scene resolution for speed, particle count caps configurable
