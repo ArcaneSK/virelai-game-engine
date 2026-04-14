@@ -609,6 +609,42 @@ fn run_editor_ui(ctx: &egui::Context, editor_state: &mut EditorState) {
     virelai_editor::panels::inspector::show_inspector(ctx, editor_state);
 
     egui::CentralPanel::default().show(ctx, |ui| {
+        // --- Toolbar row above viewport ---
+        ui.horizontal(|ui| {
+            ui.label("Tools:");
+            if ui.selectable_label(editor_state.mode == EditMode::Select, "🖱 Select").clicked() {
+                editor_state.mode = EditMode::Select;
+                editor_state.drawing_rect = None;
+                editor_state.drawing_polygon.clear();
+            }
+            ui.separator();
+            if ui.selectable_label(editor_state.mode == EditMode::PlaceHotspot, "⬜ Hotspot").clicked() {
+                editor_state.mode = EditMode::PlaceHotspot;
+                editor_state.drawing_polygon.clear();
+            }
+            if ui.selectable_label(editor_state.mode == EditMode::EditWalkArea, "🔷 Walk Area").clicked() {
+                editor_state.mode = EditMode::EditWalkArea;
+                editor_state.drawing_rect = None;
+            }
+            if ui.selectable_label(editor_state.mode == EditMode::PlaceExit, "🚪 Exit").clicked() {
+                editor_state.mode = EditMode::PlaceExit;
+                editor_state.drawing_polygon.clear();
+            }
+            if ui.selectable_label(editor_state.mode == EditMode::PlaceWalkbehind, "🏔 Walk-behind").clicked() {
+                editor_state.mode = EditMode::PlaceWalkbehind;
+                editor_state.drawing_rect = None;
+                editor_state.drawing_polygon.clear();
+            }
+            ui.separator();
+            if ui.selectable_label(editor_state.grid_visible, "# Grid").clicked() {
+                editor_state.grid_visible = !editor_state.grid_visible;
+            }
+            if ui.selectable_label(editor_state.snap_to_grid, "⊞ Snap").clicked() {
+                editor_state.snap_to_grid = !editor_state.snap_to_grid;
+            }
+        });
+        ui.separator();
+
         render_viewport(ui, editor_state);
     });
 
@@ -1366,13 +1402,24 @@ fn handle_select_mode(
                     e.region.1 += world_dy;
                 }
             }
+            SelectedEntity::WalkArea(id) => {
+                // Move the entire walk area polygon
+                if let Some(wa) = room.walk_areas.iter_mut().find(|w| w.id == *id) {
+                    for vertex in &mut wa.polygon {
+                        vertex.0 += world_dx;
+                        vertex.1 += world_dy;
+                    }
+                }
+            }
             SelectedEntity::Walkbehind(image) => {
                 if let Some(wb) = room.walkbehinds.iter_mut().find(|w| w.image == *image) {
                     wb.position.0 += world_dx;
                     wb.position.1 += world_dy;
                 }
             }
-            _ => {}
+            SelectedEntity::Layer(_) => {
+                // Layers can't be moved by dragging in viewport
+            }
         }
     }
 

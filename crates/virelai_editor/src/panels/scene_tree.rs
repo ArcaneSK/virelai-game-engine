@@ -49,7 +49,13 @@ pub fn show_scene_tree(ctx: &egui::Context, state: &mut EditorState) {
             let mut deferred_action: Option<DeferredAction> = None;
 
             // --- Layers ---
-            egui::CollapsingHeader::new(format!("Layers ({})", layer_info.len()))
+            ui.horizontal(|ui| {
+                ui.label(format!("Layers ({})", layer_info.len()));
+                if ui.small_button("+").on_hover_text("Add Layer").clicked() {
+                    deferred_action = Some(DeferredAction::AddLayer);
+                }
+            });
+            egui::CollapsingHeader::new("Layers")
                 .default_open(true)
                 .show(ui, |ui| {
                     for (idx, image) in &layer_info {
@@ -183,6 +189,7 @@ pub fn show_scene_tree(ctx: &egui::Context, state: &mut EditorState) {
 
 /// Actions deferred from context menus to avoid borrow conflicts.
 enum DeferredAction {
+    AddLayer,
     DeleteLayer(usize),
     DeleteHotspot(String),
     DuplicateHotspot(String),
@@ -199,6 +206,18 @@ fn apply_deferred_action(state: &mut EditorState, action: DeferredAction) {
     };
 
     match action {
+        DeferredAction::AddLayer => {
+            let layer = virelai_scene::room::LayerDef {
+                image: String::new(),
+                scroll_factor: 1.0,
+                depth: room.layers.len() as f32,
+            };
+            let index = room.layers.len();
+            let cmd = EditCommand::AddLayer { index, layer };
+            UndoHistory::apply(&mut state.undo_history, cmd, room);
+            state.selected_entity = Some(SelectedEntity::Layer(index));
+            state.dirty = true;
+        }
         DeferredAction::DeleteLayer(idx) => {
             if idx < room.layers.len() {
                 let layer = room.layers[idx].clone();
