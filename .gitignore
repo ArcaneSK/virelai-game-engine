@@ -1,7 +1,10 @@
 /target
-.superpowers/
 *.swp
 *.swo
 .DS_Store
 Thumbs.db
-.claude/worktrees/
+.claude/
+.superpowers/
+.vscode/
+.idea/
+saves/

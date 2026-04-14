@@ -2,7 +2,7 @@
 
 **Date:** 2026-03-27
 **Status:** Draft
-**Author:** Human + Claude
+**Author:** Jason
 
 ## Overview
 
