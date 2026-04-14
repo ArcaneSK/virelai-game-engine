@@ -17,6 +17,7 @@ members = [
     "crates/virelai_editor_bin",
     "crates/virelai_script",
     "crates/virelai_plugin",
+    "crates/virelai_voice",
 ]
 
 [workspace.package]
@@ -41,6 +42,8 @@ virelai_debug = { path = "crates/virelai_debug" }
 virelai_editor = { path = "crates/virelai_editor" }
 virelai_script = { path = "crates/virelai_script" }
 virelai_plugin = { path = "crates/virelai_plugin" }
+virelai_voice = { path = "crates/virelai_voice" }
+ort = "2.0.0-rc.12"
 egui = "0.34"
 pyo3 = { version = "0.23", features = ["auto-initialize"] }
 toml = "0.8"
@@ -80,6 +83,7 @@ virelai_ai = { workspace = true }
 virelai_debug = { workspace = true }
 virelai_script = { workspace = true }
 virelai_plugin = { workspace = true }
+virelai_voice = { workspace = true }
 toml = { workspace = true }
 clap = { workspace = true }
 winit = "0.30"
