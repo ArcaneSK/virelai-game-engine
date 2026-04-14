@@ -1,7 +1,5 @@
 # Phase 8: Python Scripting — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add Python scripting with event subscriptions, engine API bindings, hot reload, debug console execution, and editor script management.
 
 **Architecture:** New virelai_script crate with ScriptRuntime trait (PyO3 default, RustPython behind feature flag). Scripts subscribe to events via @on_event decorators. All mutations queued as ScriptActions, applied by the game loop. EventBus refactored for per-event dispatch interleaved with Python handlers. AssetCatalog refactored to ScanDirs struct.

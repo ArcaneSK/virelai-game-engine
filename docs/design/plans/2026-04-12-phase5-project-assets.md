@@ -1,7 +1,5 @@
 # Phase 5: Project & Assets — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add project infrastructure: project.toml config, in-memory asset catalog, hot reload, save/load game state, options menu, and CLI subcommands.
 
 **Architecture:** Two new crates (virelai_project, virelai_asset). virelai_project handles three-layer config (engine defaults -> project -> player settings), save/load, and CLI. virelai_asset handles file cataloging, validation, and hot reload via notify. Game loop receives ProjectContext at startup for all path resolution.

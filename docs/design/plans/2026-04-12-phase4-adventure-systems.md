@@ -1,7 +1,5 @@
 # Phase 4: Adventure Game Systems — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add dialog trees, inventory, verb-based interaction, flag system, and bitmap text rendering to the Virelai adventure engine.
 
 **Architecture:** Two new crates (virelai_dialog, virelai_inventory) for data/logic. Extended virelai_core (events, Verb enum, FlagStore), virelai_scene (HotspotDef extensions), and virelai_render (BitmapFont, TextBox). Game loop manages an InteractionMode state machine.

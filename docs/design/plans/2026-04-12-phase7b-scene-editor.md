@@ -1,7 +1,5 @@
 # Phase 7b: Scene Editor -- Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build a standalone scene editor with egui UI panels, wgpu-rendered viewport, visual room editing (hotspots, walk areas, exits, layers, walkbehinds), undo/redo, asset browser, animation preview, and dialog graph visualization.
 
 **Architecture:** New virelai_editor crate + editor binary target. egui owns the window, wgpu Renderer renders room scene to offscreen texture displayed in egui viewport. Editor overlays via egui Painter. Room data loaded/saved as RON. Undo/redo via command pattern with typed EditCommand variants.

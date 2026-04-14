@@ -1,7 +1,5 @@
 # Phase 6: AI Dialog — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add AI-powered dialog generation via HTTP API backend with character profiles, constraint validation, fallback to scripted text, and per-node enable/disable.
 
 **Architecture:** New virelai_ai crate with AIBackend trait + HttpBackend implementation. Background AI worker thread communicates with the synchronous game loop via mpsc channels. DialogNode extended with Ai node type, fallback, constraints, enabled fields. AIContext assembled from game state for prompt building.

@@ -1,7 +1,5 @@
 # Phase 10: Multi-Project Workflow — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add project scaffolding (`virelai new`), editor Welcome screen with recent projects, asset browser folder navigation with drag-and-drop, and Project menu for switching projects.
 
 **Architecture:** No new crates — extends virelai_project (scaffold, recent projects), virelai_editor (EditorMode, welcome screen, folder browser), and virelai_editor_bin (welcome UI, project menu, file drop, CLI args). New `dirs` and `rfd` dependencies for cross-platform paths and file dialogs.

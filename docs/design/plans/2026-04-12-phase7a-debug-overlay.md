@@ -1,7 +1,5 @@
 # Phase 7a: Debug Overlay — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add in-game debug overlay (hotspot/walkgrid/walkarea/exit visualization, perf stats) and debug console (text commands for state inspection and mutation with history and tab completion).
 
 **Architecture:** New virelai_debug crate with overlay rendering, console UI, command parsing, and perf tracking. Depends on virelai_core + virelai_render. Game loop integrates via Backquote key toggle, free render functions, and ConsoleAction dispatch.

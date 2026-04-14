@@ -1,7 +1,5 @@
 # Phase 11: Voice & TTS -- Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add voice synthesis via Kokoro 82M (local ONNX) with HTTP API fallback, per-character voice profiles, viseme data pipeline, and AudioEngine voice channel.
 
 **Architecture:** New virelai_voice crate with TTSBackend trait. KokoroBackend for local ONNX inference (behind `kokoro` feature flag). HttpTTSBackend for API fallback. VoiceProfile in dialog TOML. Background voice synthesis thread. AudioEngine extended with voice playback. Viseme timing via proportional phoneme heuristic.

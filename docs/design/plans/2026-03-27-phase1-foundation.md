@@ -1,7 +1,5 @@
 # Phase 1: Foundation & Window — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Set up the Cargo workspace, core types, event bus, basic wgpu rendering, and input handling — the foundation everything else builds on.
 
 **Architecture:** Cargo workspace with three crates (`virelai_core`, `virelai_render`, `virelai_input`) plus a `virelai` root binary that ties them together in a game loop. The event bus in `virelai_core` is the communication backbone. `virelai_render` creates a wgpu-powered window and clears it. `virelai_input` captures keyboard/mouse via winit and emits events.

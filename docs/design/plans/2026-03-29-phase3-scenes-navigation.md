@@ -1,7 +1,5 @@
 # Phase 3: Scenes & Navigation — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Load room definitions from RON files, implement walk areas with A* pathfinding, click-to-walk navigation, hotspot interaction, scene transitions between rooms, and background music playback.
 
 **Architecture:** New `virelai_scene` crate handles room data (RON deserialization via serde), polygon-based walk areas, grid-based A* pathfinding, path following, hotspot hit detection, and scene management. New `virelai_audio` crate wraps `kira` for music playback and crossfade. The game loop converts screen-space clicks to world-space via camera, pathfinds, and smoothly walks the character. Hotspot hover displays names in the window title (no text rendering yet). Exit regions trigger room transitions with fade.

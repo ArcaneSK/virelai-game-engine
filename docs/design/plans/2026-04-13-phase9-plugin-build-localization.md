@@ -1,7 +1,5 @@
 # Phase 9: Plugin System, Build Pipeline & Localization — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Add plugin packages (scripts + data bundles), build/packaging pipeline (.vpak archives), and localization (string tables with opt-in text_key).
 
 **Architecture:** New virelai_plugin crate for plugin discovery and loading. VpakWriter/VpakReader in virelai_asset for archive format. StringTable in virelai_project for locale lookup. CLI gains Build and Pack subcommands. Dialog nodes gain text_key for localized text. Plugin data/scripts merge into existing AssetCatalog and ScriptRuntime.

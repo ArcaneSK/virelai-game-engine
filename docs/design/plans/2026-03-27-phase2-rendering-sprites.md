@@ -1,7 +1,5 @@
 # Phase 2: Rendering & Sprites — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Load and display background images with parallax layers, render animated sprites, implement a camera that follows the player, and add walkbehind depth sorting — making the engine visually functional for adventure game scenes.
 
 **Architecture:** Expand `virelai_render` with a textured-quad render pipeline (WGSL shaders, vertex buffers, texture bind groups), a 2D camera with orthographic projection, and a draw-queue system for depth-sorted rendering. Create new `virelai_anim` crate for sprite sheets, frame animation, and animation state machines. Parallax layers use per-layer scroll factors applied to camera offset. Walkbehind uses baseline Y-comparison (classic AGS approach) via painter's algorithm.

@@ -1,6 +1,6 @@
 # Virelai Engine — Implementation Roadmap
 
-**Spec:** `docs/superpowers/specs/2026-03-27-virelai-engine-design.md`
+**Spec:** `docs/design/specs/2026-03-27-virelai-engine-design.md`
 
 Each phase produces working, testable software. Phases are sequential — each builds on the previous.
 
