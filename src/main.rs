@@ -1988,6 +1988,11 @@ fn draw_audio_tab(
     // SFX Volume
     font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
+    y += MENU_ROW_HEIGHT;
+
+    // Voice Volume
+    font.draw_text(renderer, "Voice Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.voice_volume(), 100, font_scale);
 }
 
 fn draw_custom_tab(
@@ -3092,6 +3097,7 @@ impl ApplicationHandler for App {
                             if self.options_tab == 1 {
                                 let music_y = MENU_CONTENT_Y;
                                 let sfx_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                let voice_y = MENU_CONTENT_Y + 2.0 * MENU_ROW_HEIGHT;
                                 if my >= music_y
                                     && my < music_y + MENU_ROW_HEIGHT
                                     && mx >= MENU_VALUE_X
@@ -3112,6 +3118,23 @@ impl ApplicationHandler for App {
                                         let ratio =
                                             ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
                                         resolved.set_sfx_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                                if my >= voice_y
+                                    && my < voice_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_voice_volume((ratio * 100.0) as u32);
+                                    }
+                                    if let Some(ref mut ae) = self.audio_engine {
+                                        let vol = self.resolved_settings.as_ref()
+                                            .map(|r| r.voice_volume())
+                                            .unwrap_or(100);
+                                        ae.set_voice_volume(vol as f32 / 100.0);
                                     }
                                 }
                             }
