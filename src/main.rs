@@ -3862,7 +3862,7 @@ fn run_voice_list(project_flag: Option<String>) {
         "kokoro" => {
             // Show Kokoro voices (hardcoded list -- doesn't require model file)
             println!("Kokoro TTS voices (local):");
-            println!("{:<20} {:<35} {}", "ID", "Name", "Language");
+            println!("{:<20} {:<35} Language", "ID", "Name");
             println!("{}", "-".repeat(65));
 
             // Use the HttpTTSBackend as a quick way to show OpenAI voices too,
@@ -3912,7 +3912,7 @@ fn run_voice_list(project_flag: Option<String>) {
                 30,
             );
             let api_voices = api_backend.available_voices();
-            println!("{:<20} {:<35} {}", "ID", "Name", "Language");
+            println!("{:<20} {:<35} Language", "ID", "Name");
             println!("{}", "-".repeat(65));
             for v in &api_voices {
                 println!("{:<20} {:<35} {}", v.id, v.name, v.language);
