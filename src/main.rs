@@ -108,6 +108,9 @@ use virelai_scene::walkgrid::WalkGrid;
 use virelai_asset::vpak::VpakReader;
 use virelai_plugin::registry::PluginRegistry;
 use virelai_project::string_table::StringTable;
+use virelai_voice::backend::TTSBackend;
+use virelai_voice::voice_profile::{AudioFormat, TTSRequest, TTSResult, TTSError};
+use virelai_voice::viseme::VisemeData;
 
 use virelai_debug::overlay::{
     DebugOverlay, DebugColorTextures,
@@ -213,6 +216,22 @@ struct AIGenerationRequest {
     node_id: String,
     context: AIContext,
     max_tokens: u32,
+}
+
+/// Request sent from the main thread to the voice synthesis worker thread.
+struct VoiceSynthRequest {
+    node_id: String,
+    text: String,
+    voice_id: String,
+    pitch: f32,
+    speed: f32,
+    format: AudioFormat,
+}
+
+/// Response sent from the voice synthesis worker thread back to the main thread.
+struct VoiceSynthResponse {
+    node_id: String,
+    result: Result<TTSResult, TTSError>,
 }
 
 /// Response sent from the AI worker thread back to the main thread.
@@ -345,6 +364,13 @@ struct App {
     ai_max_tokens: u32,
     ai_config_enabled: bool,
     conversation_history: Vec<DialogTurn>,
+
+    // Voice synthesis
+    voice_request_tx: Option<mpsc::Sender<VoiceSynthRequest>>,
+    voice_response_rx: Option<mpsc::Receiver<VoiceSynthResponse>>,
+    voice_waiting: bool,
+    current_visemes: Option<VisemeData>,
+    voice_playback_start: Option<Instant>,
 
     // Inventory
     item_registry: ItemRegistry,
@@ -532,6 +558,11 @@ impl App {
             ai_max_tokens: 200,
             ai_config_enabled: false,
             conversation_history: Vec::new(),
+            voice_request_tx: None,
+            voice_response_rx: None,
+            voice_waiting: false,
+            current_visemes: None,
+            voice_playback_start: None,
             item_registry,
             inventory: Inventory::new(),
             selected_item: None,
@@ -989,7 +1020,7 @@ impl App {
         };
 
         // Add to conversation history (dedup guard)
-        self.push_conversation_turn(char_id, text.to_string());
+        self.push_conversation_turn(char_id.clone(), text.to_string());
 
         // Display the generated text
         let tb = TextBox::new(
@@ -1001,9 +1032,12 @@ impl App {
 
         // Emit DialogNodeReached with the generated text
         self.event_bus.emit(EngineEvent::DialogNodeReached {
-            node_id,
+            node_id: node_id.clone(),
             text: text.to_string(),
         });
+
+        // Trigger voice synthesis for AI-generated text
+        self.trigger_voice_for_node(&node_id, text, &char_id);
     }
 
     fn handle_ai_failure(&mut self, reason: &str) {
@@ -1039,6 +1073,71 @@ impl App {
         self.active_text_box = Some(tb);
     }
 
+    /// Trigger voice synthesis for a dialog node's text.
+    ///
+    /// Checks for a pre-recorded voice_file first, then falls back to TTS
+    /// synthesis via the background voice thread if enabled.
+    fn trigger_voice_for_node(&mut self, node_id: &str, text: &str, character_id: &str) {
+        // Check for pre-recorded voice file on the node
+        let voice_file = self.dialog_engine
+            .get_node(character_id, node_id)
+            .and_then(|n| n.voice_file.clone());
+
+        if let Some(ref voice_path) = voice_file {
+            // Play pre-recorded file
+            let project_root = self.project_ctx.as_ref()
+                .map(|ctx| ctx.root().to_path_buf());
+            if let Some(root) = project_root {
+                let full_path = root.join("audio").join("voices").join(voice_path.as_str());
+                if let Some(ref mut ae) = self.audio_engine {
+                    if let Err(e) = ae.play_voice_file(&full_path) {
+                        log::warn!("Failed to play voice file {}: {e}", full_path.display());
+                    }
+                }
+            }
+            return;
+        }
+
+        // No voice file -- try TTS synthesis if enabled
+        if let Some(ref tx) = self.voice_request_tx {
+            // Get the character's voice profile from the dialog file
+            let voice_profile = self.dialog_engine
+                .get_dialog_file(character_id)
+                .and_then(|f| f.voice_profile.clone());
+
+            let profile = match voice_profile {
+                Some(vp) if !vp.voice_id.is_empty() => vp,
+                _ => return, // No voice profile configured, stay text-only
+            };
+
+            let request = VoiceSynthRequest {
+                node_id: node_id.to_string(),
+                text: text.to_string(),
+                voice_id: profile.voice_id,
+                pitch: profile.pitch,
+                speed: profile.speed,
+                format: AudioFormat::RawPcm,
+            };
+
+            if tx.send(request).is_ok() {
+                self.voice_waiting = true;
+                self.event_bus.emit(EngineEvent::VoiceSynthStarted {
+                    node_id: node_id.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Stop any current voice playback (called when player advances dialog).
+    fn stop_current_voice(&mut self) {
+        if let Some(ref mut ae) = self.audio_engine {
+            ae.stop_voice();
+        }
+        self.voice_waiting = false;
+        self.current_visemes = None;
+        self.voice_playback_start = None;
+    }
+
     fn start_dialog(&mut self, character_id: &str) {
         if let Some(state) = self.dialog_engine.start_dialog(character_id, "greeting") {
             self.event_bus.emit(EngineEvent::DialogStarted {
@@ -1069,6 +1168,9 @@ impl App {
             self.mode = InteractionMode::Explore;
             return;
         }
+
+        let char_id_for_voice = state.character_id.clone();
+        let node_id_for_voice = state.current_node_id.clone();
 
         let node = self
             .dialog_engine
@@ -1109,6 +1211,8 @@ impl App {
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
+                    // Trigger voice synthesis (text displayed immediately, voice plays async)
+                    self.trigger_voice_for_node(&node_id_for_voice, &display_text, &char_id_for_voice);
                 }
                 NodeType::Choice => {
                     let available = self.dialog_engine.available_choices(&node, &self.flags);
@@ -1177,18 +1281,20 @@ impl App {
 
     /// Handle a click in dialog mode.
     fn handle_dialog_click(&mut self, screen_pos: Vector2) {
-        let state = match &self.dialog_state {
-            Some(s) => s,
+        let (node_type, char_id, node_id) = match &self.dialog_state {
+            Some(s) => {
+                let nt = self.dialog_engine
+                    .get_node(&s.character_id, &s.current_node_id)
+                    .map(|n| n.node_type);
+                (nt, s.character_id.clone(), s.current_node_id.clone())
+            }
             None => return,
         };
 
-        let node_type = self
-            .dialog_engine
-            .get_node(&state.character_id, &state.current_node_id)
-            .map(|n| n.node_type);
-
         match node_type {
             Some(NodeType::Say) | Some(NodeType::Ai) => {
+                // Stop any current voice playback before advancing
+                self.stop_current_voice();
                 // Click to advance
                 if let Some(ds) = &mut self.dialog_state {
                     ds.advance(0, &self.dialog_engine);
@@ -1196,12 +1302,12 @@ impl App {
                 self.update_dialog_text_box();
             }
             Some(NodeType::Choice) => {
+                // Stop any current voice playback before making a choice
+                self.stop_current_voice();
                 // Check if click is on a choice
                 if let Some(tb) = &self.active_text_box {
                     if let Some(display_idx) = tb.choice_at_click(screen_pos) {
                         // Map display index back to original choice index
-                        let char_id = state.character_id.clone();
-                        let node_id = state.current_node_id.clone();
                         let node = self.dialog_engine.get_node(&char_id, &node_id);
                         if let Some(node) = node {
                             let available =
@@ -2290,6 +2396,65 @@ impl ApplicationHandler for App {
             }
         }
 
+        // Voice synthesis thread setup
+        if let Some(ref ctx) = self.project_ctx {
+            let voice_cfg = ctx.voice_config().clone();
+            if voice_cfg.enabled {
+                let (req_tx, req_rx) = mpsc::channel::<VoiceSynthRequest>();
+                let (resp_tx, resp_rx) = mpsc::channel::<VoiceSynthResponse>();
+
+                self.voice_request_tx = Some(req_tx);
+                self.voice_response_rx = Some(resp_rx);
+
+                // Determine primary backend
+                let api_key = std::env::var(&voice_cfg.api_tts.api_key_env).ok();
+                let primary_base_url = voice_cfg.api_tts.base_url.clone();
+                let primary_model = voice_cfg.api_tts.model.clone();
+
+                std::thread::spawn(move || {
+                    // Primary: HTTP API backend (Kokoro local requires `kokoro` feature + model)
+                    let primary: Box<dyn TTSBackend> = Box::new(
+                        virelai_voice::http_tts::HttpTTSBackend::new(
+                            virelai_voice::http_tts::TTSProvider::OpenAI,
+                            primary_base_url,
+                            api_key,
+                            primary_model,
+                            30,
+                        ),
+                    );
+
+                    // No fallback configured by default; fallback chain handled here
+                    let fallback: Option<Box<dyn TTSBackend>> = None;
+
+                    while let Ok(request) = req_rx.recv() {
+                        let tts_req = TTSRequest {
+                            text: request.text,
+                            voice_id: request.voice_id,
+                            speed: request.speed,
+                            pitch: request.pitch,
+                            format: request.format,
+                        };
+                        let result = primary.synthesize(&tts_req)
+                            .or_else(|e| {
+                                log::warn!("Primary TTS failed: {e}, trying fallback...");
+                                if let Some(ref fb) = fallback {
+                                    fb.synthesize(&tts_req)
+                                } else {
+                                    Err(e)
+                                }
+                            });
+                        let _ = resp_tx.send(VoiceSynthResponse {
+                            node_id: request.node_id,
+                            result,
+                        });
+                    }
+                    log::info!("Voice synthesis worker thread exiting");
+                });
+
+                log::info!("Voice synthesis worker thread started");
+            }
+        }
+
         // Set up the initial room
         self.setup_room();
 
@@ -2763,6 +2928,41 @@ impl ApplicationHandler for App {
                                         FONT_SCALE,
                                     );
                                     self.active_text_box = Some(tb);
+                                }
+                            }
+                        }
+
+                        // Poll voice synthesis response (non-blocking)
+                        if self.voice_waiting {
+                            let response = self.voice_response_rx
+                                .as_ref()
+                                .and_then(|rx| rx.try_recv().ok());
+                            if let Some(response) = response {
+                                self.voice_waiting = false;
+                                match response.result {
+                                    Ok(tts_result) => {
+                                        // Play the synthesized audio
+                                        if let Some(ref mut ae) = self.audio_engine {
+                                            if let Err(e) = ae.play_voice_audio(
+                                                &tts_result.audio_data,
+                                                tts_result.sample_rate,
+                                            ) {
+                                                log::warn!("Failed to play TTS audio: {e}");
+                                            }
+                                        }
+                                        self.current_visemes = tts_result.visemes;
+                                        self.voice_playback_start = Some(Instant::now());
+                                        self.event_bus.emit(EngineEvent::VoiceSynthCompleted {
+                                            node_id: response.node_id,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Voice synthesis failed: {e}");
+                                        self.event_bus.emit(EngineEvent::VoiceSynthFailed {
+                                            node_id: response.node_id,
+                                            reason: e.to_string(),
+                                        });
+                                    }
                                 }
                             }
                         }
