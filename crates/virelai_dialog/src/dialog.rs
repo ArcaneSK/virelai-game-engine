@@ -55,7 +55,30 @@ pub struct DialogNode {
     /// When set, the engine looks up this key first; falls back to inline `text`.
     #[serde(default)]
     pub text_key: Option<String>,
+    /// Pre-recorded voice audio file path (relative to project audio dir).
+    #[serde(default)]
+    pub voice_file: Option<String>,
 }
+
+/// Voice profile for TTS synthesis of a character's dialog.
+/// Defined in the dialog TOML file's [voice_profile] section.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VoiceProfile {
+    /// TTS voice identifier (e.g. "alloy", "echo", or a Kokoro voice name).
+    #[serde(default)]
+    pub voice_id: String,
+    /// Pitch adjustment in semitones. 0.0 = no change.
+    #[serde(default)]
+    pub pitch: f32,
+    /// Speed multiplier. 1.0 = normal speed.
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// Path to a voice clone sample WAV file (relative to project audio dir).
+    #[serde(default)]
+    pub clone_sample: Option<String>,
+}
+
+fn default_speed() -> f32 { 1.0 }
 
 /// Character AI profile for AI-powered dialog generation.
 /// Defined in the dialog TOML file's [ai_profile] section.
@@ -76,6 +99,8 @@ pub struct DialogFile {
     pub meta: DialogMeta,
     #[serde(default)]
     pub ai_profile: Option<AIProfile>,
+    #[serde(default)]
+    pub voice_profile: Option<VoiceProfile>,
     pub nodes: Vec<DialogNode>,
 }
 

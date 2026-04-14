@@ -44,6 +44,8 @@ pub struct PlayerAudioSettings {
     pub music_volume: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx_volume: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_volume: Option<u32>,
 }
 
 impl PlayerSettings {
@@ -158,6 +160,7 @@ impl ResolvedSettings {
             audio: PlayerAudioSettings {
                 music_volume: Some(self.music_volume),
                 sfx_volume: Some(self.sfx_volume),
+                voice_volume: None,
             },
             custom: self.custom.clone(),
             locale: None,
