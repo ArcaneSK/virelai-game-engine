@@ -1,4 +1,4 @@
-//! Virelai Scene Editor — application shell.
+//! Virelai Editor — application shell.
 //!
 //! Sets up a winit window with wgpu rendering and egui UI.
 
@@ -80,6 +80,12 @@ impl EditorApp {
 
         // Initialize egui.
         let egui_ctx = egui::Context::default();
+
+        // Disable text selection on labels — prevents accidental text highlighting
+        // when hovering over UI elements.
+        egui_ctx.style_mut(|style| {
+            style.interaction.selectable_labels = false;
+        });
 
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -243,9 +249,20 @@ impl ApplicationHandler for EditorApp {
             return;
         }
 
-        let attrs = WindowAttributes::default()
-            .with_title("Virelai Scene Editor")
+        let mut attrs = WindowAttributes::default()
+            .with_title("Virelai Editor")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
+
+        // Load the Virelai logo as window icon
+        if let Ok(icon_bytes) = std::fs::read("assets/branding/virelai-logo.png") {
+            if let Ok(img) = image::load_from_memory(&icon_bytes) {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                if let Ok(icon) = winit::window::Icon::from_rgba(rgba.into_raw(), w, h) {
+                    attrs = attrs.with_window_icon(Some(icon));
+                }
+            }
+        }
 
         let window = Arc::new(
             event_loop
@@ -1952,7 +1969,7 @@ fn polygon_bounds(polygon: &[(f32, f32)]) -> Option<(f32, f32, f32, f32)> {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    log::info!("Starting Virelai Scene Editor");
+    log::info!("Starting Virelai Editor");
 
     // Parse --project from command line
     let project_path: Option<String> = {
