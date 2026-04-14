@@ -33,17 +33,6 @@ struct EditorApp {
 }
 
 impl EditorApp {
-    fn new() -> Self {
-        let mut editor_state = EditorState::default();
-        // Load persisted recent projects list.
-        editor_state.recent_projects = virelai_project::recent_projects::RecentProjectsList::load();
-        Self {
-            window: None,
-            gpu: None,
-            editor_state,
-        }
-    }
-
     /// Initialize wgpu and egui once the window is available.
     fn init_gpu(&mut self, window: Arc<Window>) {
         let size = window.inner_size();
@@ -1979,7 +1968,10 @@ fn main() {
         project
     };
 
-    let mut initial_state = EditorState::default();
+    let mut initial_state = EditorState {
+        recent_projects: virelai_project::recent_projects::RecentProjectsList::load(),
+        ..EditorState::default()
+    };
 
     if let Some(ref path_str) = project_path {
         let project_toml = std::path::PathBuf::from(path_str);

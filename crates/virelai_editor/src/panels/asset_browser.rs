@@ -168,7 +168,7 @@ fn folder_context_menu(ui: &mut egui::Ui, state: &mut EditorState, folder: &Path
                 rebuild_folder_cache(state);
             }
         }
-        ui.close_menu();
+        ui.close();
     }
 
     if ui.button("Delete (if empty)").clicked() {
@@ -196,7 +196,7 @@ fn folder_context_menu(ui: &mut egui::Ui, state: &mut EditorState, folder: &Path
                 log::warn!("Cannot read folder: {e}");
             }
         }
-        ui.close_menu();
+        ui.close();
     }
 }
 
@@ -334,6 +334,7 @@ fn show_file_grid(ui: &mut egui::Ui, state: &mut EditorState) {
     if let Some(ref payload) = state.drag_payload {
         if ui.input(|i| i.pointer.any_down()) {
             let payload_label = format!("\u{1F4CE} {payload}");
+            #[allow(deprecated)]
             egui::show_tooltip(
                 ui.ctx(),
                 egui::LayerId::new(egui::Order::Tooltip, ui.id().with("drag_tooltip")),

@@ -49,6 +49,7 @@ fn format_relative_time(epoch_secs_str: &str) -> String {
 ///
 /// This should be called **instead of** the normal editor panels when
 /// `state.editor_mode == EditorMode::Welcome`.
+#[allow(deprecated)] // CentralPanel::show is the only API that takes &Context directly
 pub fn show_welcome_screen(ctx: &egui::Context, state: &mut EditorState) {
     egui::CentralPanel::default().show(ctx, |ui| {
         ui.vertical_centered(|ui| {
