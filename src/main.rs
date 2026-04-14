@@ -745,6 +745,25 @@ impl App {
                 .expect("Failed to create bg texture");
         }
 
+        // Set camera room bounds from walk area bounding box.
+        // The camera will clamp to these bounds so the scene edges are never visible.
+        // If the room has walk areas, use the full extent. Otherwise default to viewport size.
+        if let Some(wa) = room.walk_areas.first() {
+            let polygon = Polygon::from_tuples(&wa.polygon);
+            let bb = polygon.bounding_box();
+            // Room bounds extend from origin to the far edge of the walk area + margin
+            // Use the larger of the walk area extent or viewport size
+            let room_w = (bb.x + bb.width + 80.0).max(self.camera.viewport_size().x);
+            let room_h = (bb.y + bb.height + 40.0).max(self.camera.viewport_size().y);
+            self.camera.set_room_bounds(room_w, room_h);
+        } else {
+            // No walk area — lock camera (room is exactly viewport-sized)
+            self.camera.set_room_bounds(
+                self.camera.viewport_size().x,
+                self.camera.viewport_size().y,
+            );
+        }
+
         log::info!("Room '{}' set up", room.id);
     }
 
