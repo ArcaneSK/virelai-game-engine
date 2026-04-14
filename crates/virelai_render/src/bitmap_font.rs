@@ -149,7 +149,8 @@ impl BitmapFont {
 
             for (py, &row_bits) in glyph.iter().enumerate() {
                 for px in 0..8u32 {
-                    let bit = (row_bits >> (7 - px)) & 1;
+                    // Font data uses LSB = leftmost pixel convention
+                    let bit = (row_bits >> px) & 1;
                     if bit == 1 {
                         let x = base_x + px;
                         let y = base_y + py as u32;

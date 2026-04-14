@@ -20,8 +20,12 @@ impl DrawCommand {
         let v0 = self.src_rect.y / th;
         let u1 = (self.src_rect.x + self.src_rect.width) / tw;
         let v1 = (self.src_rect.y + self.src_rect.height) / th;
-        let px = self.position.x - camera_x * (1.0 - self.scroll_factor);
-        let py = self.position.y - camera_y * (1.0 - self.scroll_factor);
+        // Parallax offset: scroll_factor=1.0 means fully world-space (moves with camera),
+        // scroll_factor=0.0 means fixed on screen (no camera movement).
+        // We ADD camera*(1-sf) so that the view_projection's camera subtraction cancels out
+        // for screen-space elements.
+        let px = self.position.x + camera_x * (1.0 - self.scroll_factor);
+        let py = self.position.y + camera_y * (1.0 - self.scroll_factor);
         [
             Vertex { position: [px, py], tex_coords: [u0, v0] },
             Vertex { position: [px + self.size.x, py], tex_coords: [u1, v0] },
