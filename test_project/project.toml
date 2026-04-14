@@ -18,6 +18,17 @@ plugins = "plugins"
 default_locale = "en"
 supported_locales = ["en", "fr"]
 
+[voice]
+enabled = false
+
+[voice.kokoro]
+model_path = "~/.virelai/models/kokoro-82m.onnx"
+
+[voice.api_tts]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "tts-1"
+
 [plugins]
 enabled = true
 strict_versions = false
