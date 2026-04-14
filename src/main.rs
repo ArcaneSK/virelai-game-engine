@@ -2170,6 +2170,19 @@ impl ApplicationHandler for App {
 
         let win =
             window::create_window(event_loop, &self.config).expect("Failed to create window");
+
+        // Set window icon (embedded at compile time)
+        {
+            const LOGO_PNG: &[u8] = include_bytes!("../assets/branding/virelai-logo.png");
+            if let Ok(img) = image::load_from_memory(LOGO_PNG) {
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                if let Ok(icon) = winit::window::Icon::from_rgba(rgba.into_raw(), w, h) {
+                    win.set_window_icon(Some(icon));
+                }
+            }
+        }
+
         let win = Arc::new(win);
 
         let size = win.inner_size();

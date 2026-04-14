@@ -253,9 +253,10 @@ impl ApplicationHandler for EditorApp {
             .with_title("Virelai Editor")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 800.0));
 
-        // Load the Virelai logo as window icon
-        if let Ok(icon_bytes) = std::fs::read("assets/branding/virelai-logo.png") {
-            if let Ok(img) = image::load_from_memory(&icon_bytes) {
+        // Embed the Virelai logo at compile time so it works regardless of working directory
+        {
+            const LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/virelai-logo.png");
+            if let Ok(img) = image::load_from_memory(LOGO_PNG) {
                 let rgba = img.to_rgba8();
                 let (w, h) = (rgba.width(), rgba.height());
                 if let Ok(icon) = winit::window::Icon::from_rgba(rgba.into_raw(), w, h) {
