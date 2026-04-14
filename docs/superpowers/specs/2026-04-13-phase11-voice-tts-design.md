@@ -35,6 +35,8 @@ trait TTSBackend: Send {
 }
 ```
 
+The voice thread owns the backend exclusively (`Send` bound, not `Send + Sync`). CLI commands (`voice list`, `voice test`) construct their own backend instance — they do not share the game loop's instance.
+
 ### TTSRequest
 
 ```
@@ -51,11 +53,19 @@ TTSRequest {
 
 ```
 TTSResult {
-    audio_data: Vec<u8>,                // WAV/PCM audio bytes
+    audio_data: Vec<u8>,                // raw audio bytes
+    format: AudioFormat,                // how to interpret the bytes
     sample_rate: u32,                   // e.g., 24000
     visemes: Option<Vec<VisemeEvent>>,  // lip-sync data if available
 }
+
+enum AudioFormat {
+    PcmF32,   // raw f32 samples (Kokoro output)
+    Wav,      // WAV with header (HTTP API output, pre-recorded files)
+}
 ```
+
+The `AudioEngine.play_voice_audio()` method checks the format to decode correctly. Kokoro outputs raw f32 PCM; HTTP APIs are configured to return WAV.
 
 ### TTSError
 
@@ -127,14 +137,15 @@ KokoroBackend {
 7. Extract viseme timing from phoneme alignment (phonemes → viseme lookup table)
 8. Return `TTSResult` with audio bytes + viseme data
 
-### Voice Cloning
+### Voice Cloning (Deferred)
 
-If `clone_sample` is provided:
-1. Load the WAV sample file
-2. Extract speaker embedding via the model's encoder
-3. Cache the embedding as `<sample_path>.embedding` (binary file)
-4. Use this embedding instead of the built-in voice_id embedding
-5. On subsequent calls, load from cache (no re-extraction needed)
+Kokoro 82M is a multi-speaker model with fixed built-in voices — it does NOT support arbitrary voice cloning from audio samples. The `clone_sample` field in `VoiceProfile` is **reserved for future use** when a separate speaker embedding model (e.g., ECAPA-TDNN, Resemblyzer) is integrated. For Phase 11:
+
+- If `clone_sample` is set in a voice profile → log a warning: "Voice cloning not yet supported, using base voice_id"
+- Use the `voice_id` built-in voice instead
+- The field exists in the data format so dialog files are forward-compatible
+
+True voice cloning requires loading a separate speaker encoder model alongside Kokoro. This can be added in a future update without changing the dialog TOML format.
 
 ### Model Distribution
 
@@ -315,13 +326,18 @@ Methods:
 
 ### Generation
 
-Viseme data is produced by the Kokoro backend during synthesis:
-1. Kokoro's phonemizer outputs phoneme IDs with timing
-2. A lookup table maps phonemes to visemes
-3. Adjacent identical visemes are merged into single events
-4. The result is attached to `TTSResult.visemes`
+The Kokoro ONNX model outputs raw audio waveform — it does NOT output per-phoneme timing data. Viseme timing is estimated using a **proportional duration heuristic**:
 
-HTTP TTS backends return `visemes: None` — no phoneme timing available from API providers.
+1. The phonemizer (espeak-ng / misaki) produces a sequence of phoneme IDs before synthesis
+2. After synthesis, the total audio duration is known
+3. Each phoneme is assigned a proportional duration based on its type (vowels get more time, stops get less) using a standard duration table
+4. Phonemes are mapped to visemes via a lookup table
+5. Adjacent identical visemes are merged into single events
+6. The result is an approximation — not frame-accurate, but sufficient for mouth animation
+
+This heuristic approach is standard for real-time game TTS (used by Piper.unity and similar integrations). For higher accuracy, a forced alignment model (e.g., Montreal Forced Aligner) could be added as a post-processing step in a future phase.
+
+HTTP TTS backends return `visemes: None` — no phoneme data available from API providers.
 
 ### Usage (Phase 11 scope)
 
@@ -417,33 +433,42 @@ model = "tts-1"
 
 ### VoiceConfig Type
 
+Provider-specific fields are nested to avoid confusion:
+
 ```
 VoiceConfig {
-    enabled: bool,                    // default false
-    provider: String,                 // "kokoro", "openai", "elevenlabs"
-    model_path: String,               // for local models
-    api_base_url: String,             // for API
-    api_key_env: String,              // for API
-    model: String,                    // provider-specific
-    timeout_secs: u32,                // default 10
-    default_voice: String,            // default "af_bella"
+    enabled: bool,                          // default false
+    provider: String,                       // "kokoro", "openai", "elevenlabs"
+    timeout_secs: u32,                      // default 10
+    default_voice: String,                  // default "af_bella"
+    kokoro: KokoroConfig,                   // local model settings
+    api: ApiTTSConfig,                      // HTTP API settings
     fallback: Option<VoiceFallbackConfig>,
+}
+
+KokoroConfig {
+    model_path: String,   // default "~/.virelai/models/kokoro-82m.onnx"
+}
+
+ApiTTSConfig {
+    base_url: String,     // default "https://api.openai.com/v1"
+    api_key_env: String,  // default "OPENAI_API_KEY"
+    model: String,        // default "tts-1"
 }
 
 VoiceFallbackConfig {
     enabled: bool,
-    provider: String,
-    api_base_url: String,
-    api_key_env: String,
-    model: String,
+    provider: String,     // uses kokoro or api settings based on this
 }
 ```
+
+When `provider = "kokoro"`, only `kokoro.*` settings matter. When `provider = "openai"`, only `api.*` settings matter. Both are always present with defaults, so switching providers requires only changing the `provider` field.
 
 Added to `ProjectConfig` as `voice: VoiceConfig` with `#[serde(default)]`.
 
 ### Player Settings Extension
 
-Add `voice_volume: Option<u32>` to `PlayerSettings`. Changeable in options menu.
+Add `voice_volume: Option<u32>` to `PlayerAudioSettings` (the nested `[audio]` section in settings.toml). This keeps it alongside `music_volume` and `sfx_volume` for consistent layout: `[audio] voice_volume = 80`. Changeable in options menu.
 
 ---
 
@@ -487,15 +512,24 @@ ort = "2"    # ONNX Runtime Rust bindings
 # crates/virelai_voice/Cargo.toml
 [dependencies]
 virelai_core.workspace = true
-ort.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 
+[features]
+default = ["kokoro"]
+kokoro = ["dep:ort"]    # Enables local Kokoro TTS (pulls in ONNX Runtime)
+
+[dependencies.ort]
+workspace = true
+optional = true
+
 [dev-dependencies]
 pretty_assertions.workspace = true
 ```
+
+The `kokoro` feature is default-enabled. Games that only want API TTS can disable it with `default-features = false` to avoid the ONNX Runtime dependency (~10-20MB). The `kokoro.rs` module is behind `#[cfg(feature = "kokoro")]`.
 
 Root binary adds `virelai_voice = { workspace = true }`.
 
