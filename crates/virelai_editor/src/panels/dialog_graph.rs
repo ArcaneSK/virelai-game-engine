@@ -63,6 +63,18 @@ pub fn show_dialog_graph(ui: &mut egui::Ui, state: &mut EditorState) {
             }
         }
 
+        if let Some(ref vp) = dialog.voice_profile {
+            ui.label(
+                egui::RichText::new(format!(
+                    "  Voice: {}  (pitch: {:.1}, speed: {:.1})",
+                    if vp.voice_id.is_empty() { "(none)" } else { &vp.voice_id },
+                    vp.pitch,
+                    vp.speed
+                ))
+                .color(egui::Color32::from_rgb(180, 140, 255)),
+            );
+        }
+
         ui.separator();
 
         // Node list with connections.
@@ -127,6 +139,15 @@ pub fn show_dialog_graph(ui: &mut egui::Ui, state: &mut EditorState) {
                     ))
                     .monospace()
                     .color(egui::Color32::from_rgb(200, 200, 100)),
+                );
+            }
+
+            // Voice file reference.
+            if let Some(ref vf) = node.voice_file {
+                ui.label(
+                    egui::RichText::new(format!("    voice_file: {vf}"))
+                        .monospace()
+                        .color(egui::Color32::from_rgb(180, 140, 255)),
                 );
             }
 
