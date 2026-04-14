@@ -63,6 +63,14 @@ enum Commands {
         #[arg(long)]
         template: Option<String>,
     },
+    /// Voice and TTS management
+    Voice {
+        /// Action: setup, list, test
+        action: String,
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 use std::sync::mpsc;
@@ -100,6 +108,9 @@ use virelai_scene::walkgrid::WalkGrid;
 use virelai_asset::vpak::VpakReader;
 use virelai_plugin::registry::PluginRegistry;
 use virelai_project::string_table::StringTable;
+use virelai_voice::backend::TTSBackend;
+use virelai_voice::voice_profile::{AudioFormat, TTSRequest, TTSResult, TTSError};
+use virelai_voice::viseme::VisemeData;
 
 use virelai_debug::overlay::{
     DebugOverlay, DebugColorTextures,
@@ -205,6 +216,22 @@ struct AIGenerationRequest {
     node_id: String,
     context: AIContext,
     max_tokens: u32,
+}
+
+/// Request sent from the main thread to the voice synthesis worker thread.
+struct VoiceSynthRequest {
+    node_id: String,
+    text: String,
+    voice_id: String,
+    pitch: f32,
+    speed: f32,
+    format: AudioFormat,
+}
+
+/// Response sent from the voice synthesis worker thread back to the main thread.
+struct VoiceSynthResponse {
+    node_id: String,
+    result: Result<TTSResult, TTSError>,
 }
 
 /// Response sent from the AI worker thread back to the main thread.
@@ -337,6 +364,13 @@ struct App {
     ai_max_tokens: u32,
     ai_config_enabled: bool,
     conversation_history: Vec<DialogTurn>,
+
+    // Voice synthesis
+    voice_request_tx: Option<mpsc::Sender<VoiceSynthRequest>>,
+    voice_response_rx: Option<mpsc::Receiver<VoiceSynthResponse>>,
+    voice_waiting: bool,
+    current_visemes: Option<VisemeData>,
+    voice_playback_start: Option<Instant>,
 
     // Inventory
     item_registry: ItemRegistry,
@@ -524,6 +558,11 @@ impl App {
             ai_max_tokens: 200,
             ai_config_enabled: false,
             conversation_history: Vec::new(),
+            voice_request_tx: None,
+            voice_response_rx: None,
+            voice_waiting: false,
+            current_visemes: None,
+            voice_playback_start: None,
             item_registry,
             inventory: Inventory::new(),
             selected_item: None,
@@ -981,7 +1020,7 @@ impl App {
         };
 
         // Add to conversation history (dedup guard)
-        self.push_conversation_turn(char_id, text.to_string());
+        self.push_conversation_turn(char_id.clone(), text.to_string());
 
         // Display the generated text
         let tb = TextBox::new(
@@ -993,9 +1032,12 @@ impl App {
 
         // Emit DialogNodeReached with the generated text
         self.event_bus.emit(EngineEvent::DialogNodeReached {
-            node_id,
+            node_id: node_id.clone(),
             text: text.to_string(),
         });
+
+        // Trigger voice synthesis for AI-generated text
+        self.trigger_voice_for_node(&node_id, text, &char_id);
     }
 
     fn handle_ai_failure(&mut self, reason: &str) {
@@ -1031,6 +1073,71 @@ impl App {
         self.active_text_box = Some(tb);
     }
 
+    /// Trigger voice synthesis for a dialog node's text.
+    ///
+    /// Checks for a pre-recorded voice_file first, then falls back to TTS
+    /// synthesis via the background voice thread if enabled.
+    fn trigger_voice_for_node(&mut self, node_id: &str, text: &str, character_id: &str) {
+        // Check for pre-recorded voice file on the node
+        let voice_file = self.dialog_engine
+            .get_node(character_id, node_id)
+            .and_then(|n| n.voice_file.clone());
+
+        if let Some(ref voice_path) = voice_file {
+            // Play pre-recorded file
+            let project_root = self.project_ctx.as_ref()
+                .map(|ctx| ctx.root().to_path_buf());
+            if let Some(root) = project_root {
+                let full_path = root.join("audio").join("voices").join(voice_path.as_str());
+                if let Some(ref mut ae) = self.audio_engine {
+                    if let Err(e) = ae.play_voice_file(&full_path) {
+                        log::warn!("Failed to play voice file {}: {e}", full_path.display());
+                    }
+                }
+            }
+            return;
+        }
+
+        // No voice file -- try TTS synthesis if enabled
+        if let Some(ref tx) = self.voice_request_tx {
+            // Get the character's voice profile from the dialog file
+            let voice_profile = self.dialog_engine
+                .get_dialog_file(character_id)
+                .and_then(|f| f.voice_profile.clone());
+
+            let profile = match voice_profile {
+                Some(vp) if !vp.voice_id.is_empty() => vp,
+                _ => return, // No voice profile configured, stay text-only
+            };
+
+            let request = VoiceSynthRequest {
+                node_id: node_id.to_string(),
+                text: text.to_string(),
+                voice_id: profile.voice_id,
+                pitch: profile.pitch,
+                speed: profile.speed,
+                format: AudioFormat::RawPcm,
+            };
+
+            if tx.send(request).is_ok() {
+                self.voice_waiting = true;
+                self.event_bus.emit(EngineEvent::VoiceSynthStarted {
+                    node_id: node_id.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Stop any current voice playback (called when player advances dialog).
+    fn stop_current_voice(&mut self) {
+        if let Some(ref mut ae) = self.audio_engine {
+            ae.stop_voice();
+        }
+        self.voice_waiting = false;
+        self.current_visemes = None;
+        self.voice_playback_start = None;
+    }
+
     fn start_dialog(&mut self, character_id: &str) {
         if let Some(state) = self.dialog_engine.start_dialog(character_id, "greeting") {
             self.event_bus.emit(EngineEvent::DialogStarted {
@@ -1061,6 +1168,9 @@ impl App {
             self.mode = InteractionMode::Explore;
             return;
         }
+
+        let char_id_for_voice = state.character_id.clone();
+        let node_id_for_voice = state.current_node_id.clone();
 
         let node = self
             .dialog_engine
@@ -1101,6 +1211,8 @@ impl App {
                         FONT_SCALE,
                     );
                     self.active_text_box = Some(tb);
+                    // Trigger voice synthesis (text displayed immediately, voice plays async)
+                    self.trigger_voice_for_node(&node_id_for_voice, &display_text, &char_id_for_voice);
                 }
                 NodeType::Choice => {
                     let available = self.dialog_engine.available_choices(&node, &self.flags);
@@ -1169,18 +1281,20 @@ impl App {
 
     /// Handle a click in dialog mode.
     fn handle_dialog_click(&mut self, screen_pos: Vector2) {
-        let state = match &self.dialog_state {
-            Some(s) => s,
+        let (node_type, char_id, node_id) = match &self.dialog_state {
+            Some(s) => {
+                let nt = self.dialog_engine
+                    .get_node(&s.character_id, &s.current_node_id)
+                    .map(|n| n.node_type);
+                (nt, s.character_id.clone(), s.current_node_id.clone())
+            }
             None => return,
         };
 
-        let node_type = self
-            .dialog_engine
-            .get_node(&state.character_id, &state.current_node_id)
-            .map(|n| n.node_type);
-
         match node_type {
             Some(NodeType::Say) | Some(NodeType::Ai) => {
+                // Stop any current voice playback before advancing
+                self.stop_current_voice();
                 // Click to advance
                 if let Some(ds) = &mut self.dialog_state {
                     ds.advance(0, &self.dialog_engine);
@@ -1188,12 +1302,12 @@ impl App {
                 self.update_dialog_text_box();
             }
             Some(NodeType::Choice) => {
+                // Stop any current voice playback before making a choice
+                self.stop_current_voice();
                 // Check if click is on a choice
                 if let Some(tb) = &self.active_text_box {
                     if let Some(display_idx) = tb.choice_at_click(screen_pos) {
                         // Map display index back to original choice index
-                        let char_id = state.character_id.clone();
-                        let node_id = state.current_node_id.clone();
                         let node = self.dialog_engine.get_node(&char_id, &node_id);
                         if let Some(node) = node {
                             let available =
@@ -1874,6 +1988,11 @@ fn draw_audio_tab(
     // SFX Volume
     font.draw_text(renderer, "SFX Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
     draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.sfx_volume(), 100, font_scale);
+    y += MENU_ROW_HEIGHT;
+
+    // Voice Volume
+    font.draw_text(renderer, "Voice Volume:", Vector2::new(MENU_LABEL_X, y), Color::WHITE, font_scale, 973.0, 0.0);
+    draw_slider(renderer, font, ui_tex, MENU_VALUE_X, y, resolved.voice_volume(), 100, font_scale);
 }
 
 fn draw_custom_tab(
@@ -2279,6 +2398,65 @@ impl ApplicationHandler for App {
 
                     log::info!("AI dialog worker thread started");
                 }
+            }
+        }
+
+        // Voice synthesis thread setup
+        if let Some(ref ctx) = self.project_ctx {
+            let voice_cfg = ctx.voice_config().clone();
+            if voice_cfg.enabled {
+                let (req_tx, req_rx) = mpsc::channel::<VoiceSynthRequest>();
+                let (resp_tx, resp_rx) = mpsc::channel::<VoiceSynthResponse>();
+
+                self.voice_request_tx = Some(req_tx);
+                self.voice_response_rx = Some(resp_rx);
+
+                // Determine primary backend
+                let api_key = std::env::var(&voice_cfg.api_tts.api_key_env).ok();
+                let primary_base_url = voice_cfg.api_tts.base_url.clone();
+                let primary_model = voice_cfg.api_tts.model.clone();
+
+                std::thread::spawn(move || {
+                    // Primary: HTTP API backend (Kokoro local requires `kokoro` feature + model)
+                    let primary: Box<dyn TTSBackend> = Box::new(
+                        virelai_voice::http_tts::HttpTTSBackend::new(
+                            virelai_voice::http_tts::TTSProvider::OpenAI,
+                            primary_base_url,
+                            api_key,
+                            primary_model,
+                            30,
+                        ),
+                    );
+
+                    // No fallback configured by default; fallback chain handled here
+                    let fallback: Option<Box<dyn TTSBackend>> = None;
+
+                    while let Ok(request) = req_rx.recv() {
+                        let tts_req = TTSRequest {
+                            text: request.text,
+                            voice_id: request.voice_id,
+                            speed: request.speed,
+                            pitch: request.pitch,
+                            format: request.format,
+                        };
+                        let result = primary.synthesize(&tts_req)
+                            .or_else(|e| {
+                                log::warn!("Primary TTS failed: {e}, trying fallback...");
+                                if let Some(ref fb) = fallback {
+                                    fb.synthesize(&tts_req)
+                                } else {
+                                    Err(e)
+                                }
+                            });
+                        let _ = resp_tx.send(VoiceSynthResponse {
+                            node_id: request.node_id,
+                            result,
+                        });
+                    }
+                    log::info!("Voice synthesis worker thread exiting");
+                });
+
+                log::info!("Voice synthesis worker thread started");
             }
         }
 
@@ -2759,6 +2937,41 @@ impl ApplicationHandler for App {
                             }
                         }
 
+                        // Poll voice synthesis response (non-blocking)
+                        if self.voice_waiting {
+                            let response = self.voice_response_rx
+                                .as_ref()
+                                .and_then(|rx| rx.try_recv().ok());
+                            if let Some(response) = response {
+                                self.voice_waiting = false;
+                                match response.result {
+                                    Ok(tts_result) => {
+                                        // Play the synthesized audio
+                                        if let Some(ref mut ae) = self.audio_engine {
+                                            if let Err(e) = ae.play_voice_audio(
+                                                &tts_result.audio_data,
+                                                tts_result.sample_rate,
+                                            ) {
+                                                log::warn!("Failed to play TTS audio: {e}");
+                                            }
+                                        }
+                                        self.current_visemes = tts_result.visemes;
+                                        self.voice_playback_start = Some(Instant::now());
+                                        self.event_bus.emit(EngineEvent::VoiceSynthCompleted {
+                                            node_id: response.node_id,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Voice synthesis failed: {e}");
+                                        self.event_bus.emit(EngineEvent::VoiceSynthFailed {
+                                            node_id: response.node_id,
+                                            reason: e.to_string(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+
                         if self.input.is_mouse_pressed(MouseButton::Left) && !self.waiting_for_ai {
                             self.handle_dialog_click(screen_mouse);
                         }
@@ -2884,6 +3097,7 @@ impl ApplicationHandler for App {
                             if self.options_tab == 1 {
                                 let music_y = MENU_CONTENT_Y;
                                 let sfx_y = MENU_CONTENT_Y + MENU_ROW_HEIGHT;
+                                let voice_y = MENU_CONTENT_Y + 2.0 * MENU_ROW_HEIGHT;
                                 if my >= music_y
                                     && my < music_y + MENU_ROW_HEIGHT
                                     && mx >= MENU_VALUE_X
@@ -2904,6 +3118,23 @@ impl ApplicationHandler for App {
                                         let ratio =
                                             ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
                                         resolved.set_sfx_volume((ratio * 100.0) as u32);
+                                    }
+                                }
+                                if my >= voice_y
+                                    && my < voice_y + MENU_ROW_HEIGHT
+                                    && mx >= MENU_VALUE_X
+                                    && mx < MENU_VALUE_X + 150.0
+                                {
+                                    if let Some(ref mut resolved) = self.resolved_settings {
+                                        let ratio =
+                                            ((mx - MENU_VALUE_X) / 150.0).clamp(0.0, 1.0);
+                                        resolved.set_voice_volume((ratio * 100.0) as u32);
+                                    }
+                                    if let Some(ref mut ae) = self.audio_engine {
+                                        let vol = self.resolved_settings.as_ref()
+                                            .map(|r| r.voice_volume())
+                                            .unwrap_or(100);
+                                        ae.set_voice_volume(vol as f32 / 100.0);
                                     }
                                 }
                             }
@@ -3484,6 +3715,9 @@ fn main() {
         Some(Commands::New { name, template: _ }) => {
             run_new(&name);
         }
+        Some(Commands::Voice { action, project }) => {
+            run_voice(&action, project);
+        }
         None => {
             run_game(None, false);
         }
@@ -3507,6 +3741,322 @@ fn run_new(name: &str) {
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice(action: &str, project_flag: Option<String>) {
+    match action {
+        "setup" => run_voice_setup(),
+        "list" => run_voice_list(project_flag),
+        "test" => run_voice_test(project_flag),
+        _ => {
+            eprintln!("Unknown voice action: '{action}'");
+            eprintln!("Usage: virelai voice <action>");
+            eprintln!("  setup  - Download Kokoro TTS model");
+            eprintln!("  list   - List available voices");
+            eprintln!("  test   - Synthesize and play a test phrase");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice_setup() {
+    let model_dir = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".virelai")
+        .join("models");
+
+    let model_path = model_dir.join("kokoro-82m.onnx");
+
+    if model_path.exists() {
+        println!("Kokoro model already exists at: {}", model_path.display());
+        return;
+    }
+
+    println!("Kokoro TTS model setup");
+    println!("======================");
+    println!();
+
+    let url = "https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/kokoro-v1.0.onnx";
+
+    println!("Model URL: {url}");
+    println!("Target:    {}", model_path.display());
+    println!();
+
+    // Create the directory
+    if let Err(e) = std::fs::create_dir_all(&model_dir) {
+        eprintln!("Failed to create model directory: {e}");
+        std::process::exit(1);
+    }
+
+    println!("Downloading... (this may take a while, the model is ~150 MB)");
+
+    match reqwest::blocking::get(url) {
+        Ok(response) => {
+            if !response.status().is_success() {
+                eprintln!("Download failed: HTTP {}", response.status());
+                eprintln!("You can manually download the model:");
+                eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+                std::process::exit(1);
+            }
+            match response.bytes() {
+                Ok(bytes) => {
+                    if let Err(e) = std::fs::write(&model_path, &bytes) {
+                        eprintln!("Failed to write model file: {e}");
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "Downloaded {} bytes to {}",
+                        bytes.len(),
+                        model_path.display()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Failed to read response body: {e}");
+                    eprintln!("You can manually download the model:");
+                    eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Download failed: {e}");
+            eprintln!();
+            eprintln!("You can manually download the model:");
+            eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice_list(project_flag: Option<String>) {
+    use virelai_voice::backend::TTSBackend;
+    use virelai_voice::http_tts::{HttpTTSBackend, TTSProvider};
+
+    // Try to load project config to determine backend
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let provider = if let Some(ref toml_path) = project_toml {
+        match ProjectContext::load(toml_path) {
+            Ok(ctx) => {
+                println!(
+                    "Project: {} v{}",
+                    ctx.project_name(),
+                    ctx.project_version()
+                );
+                // Check if project specifies a provider; default to kokoro voice list
+                "kokoro".to_string()
+            }
+            Err(_) => "kokoro".to_string(),
+        }
+    } else {
+        "kokoro".to_string()
+    };
+
+    println!();
+
+    match provider.as_str() {
+        "kokoro" => {
+            // Show Kokoro voices (hardcoded list -- doesn't require model file)
+            println!("Kokoro TTS voices (local):");
+            println!("{:<20} {:<35} Language", "ID", "Name");
+            println!("{}", "-".repeat(65));
+
+            // Use the HttpTTSBackend as a quick way to show OpenAI voices too,
+            // but for Kokoro we list directly from the known voice table.
+            let kokoro_voices = [
+                ("af_bella", "Bella (American Female)", "en-US"),
+                ("af_nicole", "Nicole (American Female)", "en-US"),
+                ("af_sarah", "Sarah (American Female)", "en-US"),
+                ("af_sky", "Sky (American Female)", "en-US"),
+                ("af_alloy", "Alloy (American Female)", "en-US"),
+                ("af_aoede", "Aoede (American Female)", "en-US"),
+                ("af_heart", "Heart (American Female)", "en-US"),
+                ("af_jessica", "Jessica (American Female)", "en-US"),
+                ("af_kore", "Kore (American Female)", "en-US"),
+                ("af_nova", "Nova (American Female)", "en-US"),
+                ("af_river", "River (American Female)", "en-US"),
+                ("af_stella", "Stella (American Female)", "en-US"),
+                ("am_adam", "Adam (American Male)", "en-US"),
+                ("am_michael", "Michael (American Male)", "en-US"),
+                ("am_echo", "Echo (American Male)", "en-US"),
+                ("am_eric", "Eric (American Male)", "en-US"),
+                ("am_fenrir", "Fenrir (American Male)", "en-US"),
+                ("am_liam", "Liam (American Male)", "en-US"),
+                ("am_onyx", "Onyx (American Male)", "en-US"),
+                ("am_puck", "Puck (American Male)", "en-US"),
+                ("bf_emma", "Emma (British Female)", "en-GB"),
+                ("bf_isabella", "Isabella (British Female)", "en-GB"),
+                ("bf_alice", "Alice (British Female)", "en-GB"),
+                ("bf_lily", "Lily (British Female)", "en-GB"),
+                ("bm_george", "George (British Male)", "en-GB"),
+                ("bm_lewis", "Lewis (British Male)", "en-GB"),
+            ];
+            for (id, name, lang) in &kokoro_voices {
+                println!("{:<20} {:<35} {}", id, name, lang);
+            }
+            println!();
+            println!("{} voices available", kokoro_voices.len());
+
+            // Also show API voices
+            println!();
+            println!("OpenAI TTS voices (API fallback):");
+            let api_backend = HttpTTSBackend::new(
+                TTSProvider::OpenAI,
+                "https://api.openai.com/v1".to_string(),
+                None,
+                "tts-1".to_string(),
+                30,
+            );
+            let api_voices = api_backend.available_voices();
+            println!("{:<20} {:<35} Language", "ID", "Name");
+            println!("{}", "-".repeat(65));
+            for v in &api_voices {
+                println!("{:<20} {:<35} {}", v.id, v.name, v.language);
+            }
+            println!();
+            println!("{} voices available", api_voices.len());
+        }
+        _ => {
+            println!("Unknown provider: {provider}");
+        }
+    }
+}
+
+fn run_voice_test(project_flag: Option<String>) {
+    use virelai_voice::backend::TTSBackend;
+    use virelai_voice::http_tts::{HttpTTSBackend, TTSProvider};
+    use virelai_voice::voice_profile::{AudioFormat, TTSRequest};
+
+    let _ = project_flag; // reserved for future use
+
+    println!("Voice test: synthesizing speech...");
+    println!();
+
+    // Try Kokoro local model first
+    let model_path = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".virelai")
+        .join("models")
+        .join("kokoro-82m.onnx");
+
+    if model_path.exists() {
+        println!("Using Kokoro local backend: {}", model_path.display());
+        match virelai_voice::kokoro::KokoroBackend::new(&model_path) {
+            Ok(backend) => {
+                let request = TTSRequest {
+                    text: "Hello, welcome to Virelai".to_string(),
+                    voice_id: "af_bella".to_string(),
+                    speed: 1.0,
+                    pitch: 0.0,
+                    format: AudioFormat::RawPcm,
+                };
+                match backend.synthesize(&request) {
+                    Ok(result) => {
+                        println!(
+                            "Synthesized {} bytes of audio at {} Hz",
+                            result.audio_data.len(),
+                            result.sample_rate
+                        );
+                        // Play via AudioEngine
+                        match AudioEngine::new() {
+                            Ok(mut engine) => {
+                                if let Err(e) = engine.play_voice_audio(
+                                    &result.audio_data,
+                                    result.sample_rate,
+                                ) {
+                                    eprintln!("Playback error: {e}");
+                                } else {
+                                    println!("Playing audio...");
+                                    // Wait for playback to finish
+                                    while engine.is_voice_playing() {
+                                        std::thread::sleep(
+                                            std::time::Duration::from_millis(100),
+                                        );
+                                    }
+                                    println!("Done.");
+                                }
+                            }
+                            Err(e) => eprintln!("Audio engine error: {e}"),
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        println!("Kokoro synthesis failed: {e}");
+                        println!("(This is expected if the inference pipeline is not yet complete)");
+                    }
+                }
+            }
+            Err(e) => {
+                println!("Failed to load Kokoro model: {e}");
+            }
+        }
+    } else {
+        println!(
+            "Kokoro model not found at: {}",
+            model_path.display()
+        );
+        println!("Run 'virelai voice setup' to download it.");
+    }
+
+    // Fall back to API
+    println!();
+    println!("Attempting OpenAI API fallback...");
+    let api_key = std::env::var("OPENAI_API_KEY").ok();
+    if api_key.is_none() {
+        println!("OPENAI_API_KEY not set. Cannot test API backend.");
+        println!();
+        println!("To test voice synthesis, either:");
+        println!("  1. Run 'virelai voice setup' to download the local Kokoro model");
+        println!("  2. Set OPENAI_API_KEY and run 'virelai voice test' again");
+        return;
+    }
+
+    let backend = HttpTTSBackend::new(
+        TTSProvider::OpenAI,
+        "https://api.openai.com/v1".to_string(),
+        api_key,
+        "tts-1".to_string(),
+        30,
+    );
+
+    let request = TTSRequest {
+        text: "Hello, welcome to Virelai".to_string(),
+        voice_id: "alloy".to_string(),
+        speed: 1.0,
+        pitch: 0.0,
+        format: AudioFormat::RawPcm,
+    };
+
+    match backend.synthesize(&request) {
+        Ok(result) => {
+            println!(
+                "Synthesized {} bytes of audio at {} Hz",
+                result.audio_data.len(),
+                result.sample_rate
+            );
+            match AudioEngine::new() {
+                Ok(mut engine) => {
+                    if let Err(e) =
+                        engine.play_voice_audio(&result.audio_data, result.sample_rate)
+                    {
+                        eprintln!("Playback error: {e}");
+                    } else {
+                        println!("Playing audio...");
+                        while engine.is_voice_playing() {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        println!("Done.");
+                    }
+                }
+                Err(e) => eprintln!("Audio engine error: {e}"),
+            }
+        }
+        Err(e) => {
+            eprintln!("API synthesis failed: {e}");
         }
     }
 }

@@ -37,7 +37,7 @@ cargo test --workspace
 
 ## Architecture
 
-Virelai is organized as a Cargo workspace with 16 crates:
+Virelai is organized as a Cargo workspace with 17 crates:
 
 | Crate | Purpose |
 |-------|---------|
@@ -56,6 +56,7 @@ Virelai is organized as a Cargo workspace with 16 crates:
 | `virelai_script` | Python scripting via PyO3 (event handlers, engine API, hot reload) |
 | `virelai_plugin` | Plugin discovery, manifest parsing, dependency resolution, registry |
 | `virelai_editor` | Scene editor logic (state, undo/redo, panels, I/O) |
+| `virelai_voice` | Voice synthesis: TTS backends (Kokoro local, HTTP API), viseme timing |
 | `virelai_editor_bin` | Standalone editor application (egui + wgpu) |
 
 ## Creating a New Project
@@ -563,6 +564,66 @@ Creates a `.vpak` file containing all project assets. The format:
 - **Extension** -- `.vpak` (Virelai Package).
 
 The engine checks for `game.vpak` next to its binary at startup. If found, it reads assets from the archive instead of the filesystem, enabling single-file distribution.
+
+---
+
+## Voice & TTS
+
+Virelai supports voice synthesis for dialog via local Kokoro TTS or cloud API backends. Characters can have per-character voice profiles, and individual dialog nodes can reference pre-recorded audio files.
+
+### CLI Commands
+
+```bash
+virelai voice setup --project path/to/project.toml   # Check TTS configuration
+virelai voice list --project path/to/project.toml     # List available voices
+virelai voice test --project path/to/project.toml     # Test TTS with a sample phrase
+```
+
+### Voice Profiles in Dialog TOML
+
+Each dialog file can include a `[voice_profile]` section to configure TTS for that character:
+
+```toml
+[voice_profile]
+voice_id = "alloy"    # TTS voice name (e.g. "alloy", "echo", "nova")
+pitch = 0.0           # Pitch adjustment in semitones (0 = default)
+speed = 1.0           # Speed multiplier (1.0 = normal)
+```
+
+Individual nodes can also reference pre-recorded audio files:
+
+```toml
+[[nodes]]
+id = "greeting"
+type = "say"
+text = "Welcome, traveler!"
+voice_file = "innkeeper_greeting.ogg"   # Plays instead of TTS
+```
+
+### TTS Backends
+
+- **Local Kokoro TTS** -- Uses a local ONNX model for offline synthesis. Enable with the `kokoro` feature flag and configure a model path in `project.toml`.
+- **HTTP API** -- OpenAI or ElevenLabs compatible TTS APIs. Configure in `[voice.api_tts]` with `base_url`, `api_key_env`, and `model`.
+- **Fallback chain** -- If the primary backend fails, the engine tries the fallback backend before falling back to text-only display.
+
+### Project Configuration
+
+```toml
+[voice]
+enabled = true
+
+[voice.api_tts]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "tts-1"
+
+[voice.kokoro]
+model_path = "models/kokoro-v0_19.onnx"
+```
+
+### Voice Volume
+
+The options menu Audio tab includes a Voice Volume slider alongside Music and SFX volume. Voice volume is persisted in player settings.
 
 ---
 

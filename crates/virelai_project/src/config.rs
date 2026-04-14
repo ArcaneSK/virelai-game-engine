@@ -24,6 +24,8 @@ pub struct ProjectConfig {
     pub localization: LocalizationConfig,
     #[serde(default)]
     pub plugins: PluginsConfig,
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 /// Game identity metadata.
@@ -269,6 +271,66 @@ impl Default for PluginsConfig {
             enabled: true,
             strict_versions: false,
         }
+    }
+}
+
+/// Voice / TTS configuration.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kokoro: KokoroConfig,
+    #[serde(default)]
+    pub api_tts: ApiTTSConfig,
+    #[serde(default)]
+    pub fallback: VoiceFallbackConfig,
+}
+
+/// Kokoro local TTS backend configuration.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct KokoroConfig {
+    /// Path to the ONNX model file, relative to project root.
+    #[serde(default)]
+    pub model_path: Option<String>,
+}
+
+/// Remote API-based TTS backend configuration.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApiTTSConfig {
+    #[serde(default = "default_tts_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_tts_api_key_env")]
+    pub api_key_env: String,
+    #[serde(default = "default_tts_model")]
+    pub model: String,
+}
+
+fn default_tts_base_url() -> String { "https://api.openai.com/v1".to_string() }
+fn default_tts_api_key_env() -> String { "OPENAI_API_KEY".to_string() }
+fn default_tts_model() -> String { "tts-1".to_string() }
+
+impl Default for ApiTTSConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_tts_base_url(),
+            api_key_env: default_tts_api_key_env(),
+            model: default_tts_model(),
+        }
+    }
+}
+
+/// Fallback behavior when voice synthesis fails.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VoiceFallbackConfig {
+    /// If true, show text immediately without waiting for TTS. Default true.
+    #[serde(default = "default_true")]
+    pub show_text: bool,
+}
+
+impl Default for VoiceFallbackConfig {
+    fn default() -> Self {
+        Self { show_text: true }
     }
 }
 

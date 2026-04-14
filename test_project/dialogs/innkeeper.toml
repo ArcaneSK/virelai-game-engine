@@ -2,6 +2,11 @@
 character_id = "innkeeper"
 portrait = "innkeeper_portrait.png"
 
+[voice_profile]
+voice_id = "am_michael"
+pitch = 0.95
+speed = 0.9
+
 [ai_profile]
 personality = "Grizzled innkeeper, seen much, speaks plainly"
 speech_style = "Direct, occasional dialect, no flowery language"
@@ -12,6 +17,7 @@ secrets = ["knows where the treasure is hidden"]
 id = "greeting"
 type = "say"
 text = "Welcome to the tavern, stranger!"
+voice_file = "audio/voice/innkeeper/greeting.ogg"
 next = "greeting_choices"
 sets = []
 

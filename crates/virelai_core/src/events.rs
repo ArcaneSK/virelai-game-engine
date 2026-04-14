@@ -58,6 +58,12 @@ pub enum EngineEvent {
     PluginLoaded { name: String, version: String },
     /// A plugin failed to load.
     PluginError { name: String, reason: String },
+    /// Voice synthesis started for a dialog node.
+    VoiceSynthStarted { node_id: String },
+    /// Voice synthesis completed for a dialog node.
+    VoiceSynthCompleted { node_id: String },
+    /// Voice synthesis failed for a dialog node.
+    VoiceSynthFailed { node_id: String, reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

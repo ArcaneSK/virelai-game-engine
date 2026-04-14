@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{
     AIConfig, ProjectConfig, DisplayConfig, AudioConfig,
     MenuTheme, CustomSettingDef, BuildConfig, LocalizationConfig, PluginsConfig,
+    VoiceConfig,
 };
 
 /// Discover project.toml by walking up directories from `start`.
@@ -121,6 +122,10 @@ impl ProjectContext {
         &self.config.plugins
     }
 
+    pub fn voice_config(&self) -> &VoiceConfig {
+        &self.config.voice
+    }
+
     pub fn project_name(&self) -> &str {
         &self.config.project.name
     }
@@ -157,6 +162,7 @@ mod tests {
             ai: AIConfig::default(),
             localization: LocalizationConfig::default(),
             plugins: PluginsConfig::default(),
+            voice: VoiceConfig::default(),
         };
         let root = std::env::temp_dir().join("virelai_ctx_test_resolve");
         let _ = fs::create_dir_all(&root);

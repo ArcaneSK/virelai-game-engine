@@ -146,6 +146,9 @@ pub fn event_to_data(event: &EngineEvent) -> Option<(String, EventData)> {
         EngineEvent::Custom { .. } => None,
         EngineEvent::PluginLoaded { .. } => None,
         EngineEvent::PluginError { .. } => None,
+        EngineEvent::VoiceSynthStarted { .. } => None,
+        EngineEvent::VoiceSynthCompleted { .. } => None,
+        EngineEvent::VoiceSynthFailed { .. } => None,
     }
 }
 
@@ -282,6 +285,15 @@ mod tests {
         }).is_none());
         assert!(event_to_data(&EngineEvent::PluginError {
             name: "test".into(), reason: "bad manifest".into()
+        }).is_none());
+        assert!(event_to_data(&EngineEvent::VoiceSynthStarted {
+            node_id: "n1".into()
+        }).is_none());
+        assert!(event_to_data(&EngineEvent::VoiceSynthCompleted {
+            node_id: "n1".into()
+        }).is_none());
+        assert!(event_to_data(&EngineEvent::VoiceSynthFailed {
+            node_id: "n1".into(), reason: "timeout".into()
         }).is_none());
     }
 }

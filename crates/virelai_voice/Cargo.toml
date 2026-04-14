@@ -1,0 +1,22 @@
+[package]
+name = "virelai_voice"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+virelai_core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[features]
+default = ["kokoro"]
+kokoro = ["dep:ort"]
+
+[dependencies.ort]
+workspace = true
+optional = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

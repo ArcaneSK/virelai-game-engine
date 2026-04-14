@@ -44,6 +44,8 @@ pub struct PlayerAudioSettings {
     pub music_volume: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx_volume: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_volume: Option<u32>,
 }
 
 impl PlayerSettings {
@@ -89,6 +91,7 @@ pub struct ResolvedSettings {
     fullscreen: bool,
     music_volume: u32,
     sfx_volume: u32,
+    voice_volume: u32,
     custom: HashMap<String, SettingValue>,
 }
 
@@ -117,6 +120,7 @@ impl ResolvedSettings {
             fullscreen: player.display.fullscreen.unwrap_or(project_display.fullscreen),
             music_volume: player.audio.music_volume.unwrap_or(project_audio.music_volume),
             sfx_volume: player.audio.sfx_volume.unwrap_or(project_audio.sfx_volume),
+            voice_volume: player.audio.voice_volume.unwrap_or(100),
             custom,
         }
     }
@@ -126,6 +130,7 @@ impl ResolvedSettings {
     pub fn fullscreen(&self) -> bool { self.fullscreen }
     pub fn music_volume(&self) -> u32 { self.music_volume }
     pub fn sfx_volume(&self) -> u32 { self.sfx_volume }
+    pub fn voice_volume(&self) -> u32 { self.voice_volume }
 
     pub fn get_custom(&self, id: &str) -> Option<SettingValue> {
         self.custom.get(id).cloned()
@@ -141,6 +146,7 @@ impl ResolvedSettings {
     /// Update a volume setting.
     pub fn set_music_volume(&mut self, vol: u32) { self.music_volume = vol; }
     pub fn set_sfx_volume(&mut self, vol: u32) { self.sfx_volume = vol; }
+    pub fn set_voice_volume(&mut self, vol: u32) { self.voice_volume = vol; }
 
     /// Update a custom setting.
     pub fn set_custom(&mut self, id: &str, value: SettingValue) {
@@ -158,6 +164,7 @@ impl ResolvedSettings {
             audio: PlayerAudioSettings {
                 music_volume: Some(self.music_volume),
                 sfx_volume: Some(self.sfx_volume),
+                voice_volume: Some(self.voice_volume),
             },
             custom: self.custom.clone(),
             locale: None,
