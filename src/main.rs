@@ -63,6 +63,14 @@ enum Commands {
         #[arg(long)]
         template: Option<String>,
     },
+    /// Voice and TTS management
+    Voice {
+        /// Action: setup, list, test
+        action: String,
+        /// Path to project.toml
+        #[arg(long)]
+        project: Option<String>,
+    },
 }
 
 use std::sync::mpsc;
@@ -3484,6 +3492,9 @@ fn main() {
         Some(Commands::New { name, template: _ }) => {
             run_new(&name);
         }
+        Some(Commands::Voice { action, project }) => {
+            run_voice(&action, project);
+        }
         None => {
             run_game(None, false);
         }
@@ -3507,6 +3518,322 @@ fn run_new(name: &str) {
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice(action: &str, project_flag: Option<String>) {
+    match action {
+        "setup" => run_voice_setup(),
+        "list" => run_voice_list(project_flag),
+        "test" => run_voice_test(project_flag),
+        _ => {
+            eprintln!("Unknown voice action: '{action}'");
+            eprintln!("Usage: virelai voice <action>");
+            eprintln!("  setup  - Download Kokoro TTS model");
+            eprintln!("  list   - List available voices");
+            eprintln!("  test   - Synthesize and play a test phrase");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice_setup() {
+    let model_dir = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".virelai")
+        .join("models");
+
+    let model_path = model_dir.join("kokoro-82m.onnx");
+
+    if model_path.exists() {
+        println!("Kokoro model already exists at: {}", model_path.display());
+        return;
+    }
+
+    println!("Kokoro TTS model setup");
+    println!("======================");
+    println!();
+
+    let url = "https://huggingface.co/hexgrad/Kokoro-82M/resolve/main/kokoro-v1.0.onnx";
+
+    println!("Model URL: {url}");
+    println!("Target:    {}", model_path.display());
+    println!();
+
+    // Create the directory
+    if let Err(e) = std::fs::create_dir_all(&model_dir) {
+        eprintln!("Failed to create model directory: {e}");
+        std::process::exit(1);
+    }
+
+    println!("Downloading... (this may take a while, the model is ~150 MB)");
+
+    match reqwest::blocking::get(url) {
+        Ok(response) => {
+            if !response.status().is_success() {
+                eprintln!("Download failed: HTTP {}", response.status());
+                eprintln!("You can manually download the model:");
+                eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+                std::process::exit(1);
+            }
+            match response.bytes() {
+                Ok(bytes) => {
+                    if let Err(e) = std::fs::write(&model_path, &bytes) {
+                        eprintln!("Failed to write model file: {e}");
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "Downloaded {} bytes to {}",
+                        bytes.len(),
+                        model_path.display()
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Failed to read response body: {e}");
+                    eprintln!("You can manually download the model:");
+                    eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Download failed: {e}");
+            eprintln!();
+            eprintln!("You can manually download the model:");
+            eprintln!("  curl -L -o \"{}\" \"{}\"", model_path.display(), url);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_voice_list(project_flag: Option<String>) {
+    use virelai_voice::backend::TTSBackend;
+    use virelai_voice::http_tts::{HttpTTSBackend, TTSProvider};
+
+    // Try to load project config to determine backend
+    let project_toml = project_flag
+        .map(std::path::PathBuf::from)
+        .or_else(|| discover_project_toml(&std::env::current_dir().unwrap_or_default()));
+
+    let provider = if let Some(ref toml_path) = project_toml {
+        match ProjectContext::load(toml_path) {
+            Ok(ctx) => {
+                println!(
+                    "Project: {} v{}",
+                    ctx.project_name(),
+                    ctx.project_version()
+                );
+                // Check if project specifies a provider; default to kokoro voice list
+                "kokoro".to_string()
+            }
+            Err(_) => "kokoro".to_string(),
+        }
+    } else {
+        "kokoro".to_string()
+    };
+
+    println!();
+
+    match provider.as_str() {
+        "kokoro" => {
+            // Show Kokoro voices (hardcoded list -- doesn't require model file)
+            println!("Kokoro TTS voices (local):");
+            println!("{:<20} {:<35} {}", "ID", "Name", "Language");
+            println!("{}", "-".repeat(65));
+
+            // Use the HttpTTSBackend as a quick way to show OpenAI voices too,
+            // but for Kokoro we list directly from the known voice table.
+            let kokoro_voices = [
+                ("af_bella", "Bella (American Female)", "en-US"),
+                ("af_nicole", "Nicole (American Female)", "en-US"),
+                ("af_sarah", "Sarah (American Female)", "en-US"),
+                ("af_sky", "Sky (American Female)", "en-US"),
+                ("af_alloy", "Alloy (American Female)", "en-US"),
+                ("af_aoede", "Aoede (American Female)", "en-US"),
+                ("af_heart", "Heart (American Female)", "en-US"),
+                ("af_jessica", "Jessica (American Female)", "en-US"),
+                ("af_kore", "Kore (American Female)", "en-US"),
+                ("af_nova", "Nova (American Female)", "en-US"),
+                ("af_river", "River (American Female)", "en-US"),
+                ("af_stella", "Stella (American Female)", "en-US"),
+                ("am_adam", "Adam (American Male)", "en-US"),
+                ("am_michael", "Michael (American Male)", "en-US"),
+                ("am_echo", "Echo (American Male)", "en-US"),
+                ("am_eric", "Eric (American Male)", "en-US"),
+                ("am_fenrir", "Fenrir (American Male)", "en-US"),
+                ("am_liam", "Liam (American Male)", "en-US"),
+                ("am_onyx", "Onyx (American Male)", "en-US"),
+                ("am_puck", "Puck (American Male)", "en-US"),
+                ("bf_emma", "Emma (British Female)", "en-GB"),
+                ("bf_isabella", "Isabella (British Female)", "en-GB"),
+                ("bf_alice", "Alice (British Female)", "en-GB"),
+                ("bf_lily", "Lily (British Female)", "en-GB"),
+                ("bm_george", "George (British Male)", "en-GB"),
+                ("bm_lewis", "Lewis (British Male)", "en-GB"),
+            ];
+            for (id, name, lang) in &kokoro_voices {
+                println!("{:<20} {:<35} {}", id, name, lang);
+            }
+            println!();
+            println!("{} voices available", kokoro_voices.len());
+
+            // Also show API voices
+            println!();
+            println!("OpenAI TTS voices (API fallback):");
+            let api_backend = HttpTTSBackend::new(
+                TTSProvider::OpenAI,
+                "https://api.openai.com/v1".to_string(),
+                None,
+                "tts-1".to_string(),
+                30,
+            );
+            let api_voices = api_backend.available_voices();
+            println!("{:<20} {:<35} {}", "ID", "Name", "Language");
+            println!("{}", "-".repeat(65));
+            for v in &api_voices {
+                println!("{:<20} {:<35} {}", v.id, v.name, v.language);
+            }
+            println!();
+            println!("{} voices available", api_voices.len());
+        }
+        _ => {
+            println!("Unknown provider: {provider}");
+        }
+    }
+}
+
+fn run_voice_test(project_flag: Option<String>) {
+    use virelai_voice::backend::TTSBackend;
+    use virelai_voice::http_tts::{HttpTTSBackend, TTSProvider};
+    use virelai_voice::voice_profile::{AudioFormat, TTSRequest};
+
+    let _ = project_flag; // reserved for future use
+
+    println!("Voice test: synthesizing speech...");
+    println!();
+
+    // Try Kokoro local model first
+    let model_path = dirs::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".virelai")
+        .join("models")
+        .join("kokoro-82m.onnx");
+
+    if model_path.exists() {
+        println!("Using Kokoro local backend: {}", model_path.display());
+        match virelai_voice::kokoro::KokoroBackend::new(&model_path) {
+            Ok(backend) => {
+                let request = TTSRequest {
+                    text: "Hello, welcome to Virelai".to_string(),
+                    voice_id: "af_bella".to_string(),
+                    speed: 1.0,
+                    pitch: 0.0,
+                    format: AudioFormat::RawPcm,
+                };
+                match backend.synthesize(&request) {
+                    Ok(result) => {
+                        println!(
+                            "Synthesized {} bytes of audio at {} Hz",
+                            result.audio_data.len(),
+                            result.sample_rate
+                        );
+                        // Play via AudioEngine
+                        match AudioEngine::new() {
+                            Ok(mut engine) => {
+                                if let Err(e) = engine.play_voice_audio(
+                                    &result.audio_data,
+                                    result.sample_rate,
+                                ) {
+                                    eprintln!("Playback error: {e}");
+                                } else {
+                                    println!("Playing audio...");
+                                    // Wait for playback to finish
+                                    while engine.is_voice_playing() {
+                                        std::thread::sleep(
+                                            std::time::Duration::from_millis(100),
+                                        );
+                                    }
+                                    println!("Done.");
+                                }
+                            }
+                            Err(e) => eprintln!("Audio engine error: {e}"),
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        println!("Kokoro synthesis failed: {e}");
+                        println!("(This is expected if the inference pipeline is not yet complete)");
+                    }
+                }
+            }
+            Err(e) => {
+                println!("Failed to load Kokoro model: {e}");
+            }
+        }
+    } else {
+        println!(
+            "Kokoro model not found at: {}",
+            model_path.display()
+        );
+        println!("Run 'virelai voice setup' to download it.");
+    }
+
+    // Fall back to API
+    println!();
+    println!("Attempting OpenAI API fallback...");
+    let api_key = std::env::var("OPENAI_API_KEY").ok();
+    if api_key.is_none() {
+        println!("OPENAI_API_KEY not set. Cannot test API backend.");
+        println!();
+        println!("To test voice synthesis, either:");
+        println!("  1. Run 'virelai voice setup' to download the local Kokoro model");
+        println!("  2. Set OPENAI_API_KEY and run 'virelai voice test' again");
+        return;
+    }
+
+    let backend = HttpTTSBackend::new(
+        TTSProvider::OpenAI,
+        "https://api.openai.com/v1".to_string(),
+        api_key,
+        "tts-1".to_string(),
+        30,
+    );
+
+    let request = TTSRequest {
+        text: "Hello, welcome to Virelai".to_string(),
+        voice_id: "alloy".to_string(),
+        speed: 1.0,
+        pitch: 0.0,
+        format: AudioFormat::RawPcm,
+    };
+
+    match backend.synthesize(&request) {
+        Ok(result) => {
+            println!(
+                "Synthesized {} bytes of audio at {} Hz",
+                result.audio_data.len(),
+                result.sample_rate
+            );
+            match AudioEngine::new() {
+                Ok(mut engine) => {
+                    if let Err(e) =
+                        engine.play_voice_audio(&result.audio_data, result.sample_rate)
+                    {
+                        eprintln!("Playback error: {e}");
+                    } else {
+                        println!("Playing audio...");
+                        while engine.is_voice_playing() {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        println!("Done.");
+                    }
+                }
+                Err(e) => eprintln!("Audio engine error: {e}"),
+            }
+        }
+        Err(e) => {
+            eprintln!("API synthesis failed: {e}");
         }
     }
 }
