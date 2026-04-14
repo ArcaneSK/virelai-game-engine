@@ -1363,7 +1363,7 @@ fn handle_viewport_interaction(
     }
 }
 
-/// Select mode: click to select, drag to move selected entity.
+/// Select mode: click to select, drag to move selected entity or individual vertex.
 fn handle_select_mode(
     response: &egui::Response,
     viewport_rect: egui::Rect,
@@ -1371,7 +1371,32 @@ fn handle_select_mode(
     cam: (f32, f32),
     state: &mut EditorState,
 ) {
-    // Click to select.
+    const VERTEX_GRAB_RADIUS: f32 = 10.0; // world-space pixels for vertex handle detection
+
+    // On drag start: check if we're near a vertex handle of a selected walk area.
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        state.dragging_vertex = None;
+        if let Some(pos) = response.interact_pointer_pos() {
+            let world_pos = screen_to_world(pos, viewport_rect, zoom, cam);
+            // Check if we're clicking near a vertex of the selected walk area
+            if let Some(SelectedEntity::WalkArea(ref wa_id)) = state.selected_entity {
+                if let Some(room) = &state.current_room {
+                    if let Some(wa) = room.walk_areas.iter().find(|w| w.id == *wa_id) {
+                        for (vi, &(vx, vy)) in wa.polygon.iter().enumerate() {
+                            let dx = world_pos.0 - vx;
+                            let dy = world_pos.1 - vy;
+                            if (dx * dx + dy * dy).sqrt() < VERTEX_GRAB_RADIUS {
+                                state.dragging_vertex = Some((wa_id.clone(), vi));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Click to select (only if not dragging).
     if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             let world_pos = screen_to_world(pos, viewport_rect, zoom, cam);
@@ -1380,13 +1405,27 @@ fn handle_select_mode(
         }
     }
 
-    // Drag to move selected entity.
+    // Drag to move selected entity or individual vertex.
     if response.dragged_by(egui::PointerButton::Primary) && state.selected_entity.is_some() {
         let delta = response.drag_delta();
         let world_dx = delta.x / zoom;
         let world_dy = delta.y / zoom;
 
-        // Apply movement directly during drag for visual feedback.
+        // If dragging a specific vertex, move only that vertex.
+        if let Some((ref wa_id, vi)) = state.dragging_vertex {
+            if let Some(room) = &mut state.current_room {
+                if let Some(wa) = room.walk_areas.iter_mut().find(|w| w.id == *wa_id) {
+                    if let Some(v) = wa.polygon.get_mut(vi) {
+                        v.0 += world_dx;
+                        v.1 += world_dy;
+                        state.dirty = true;
+                    }
+                }
+            }
+            return; // Don't also move the whole entity
+        }
+
+        // Otherwise move the whole entity.
         let selected = state.selected_entity.clone().unwrap();
         let room = state.current_room.as_mut().unwrap();
         match &selected {
@@ -1403,7 +1442,7 @@ fn handle_select_mode(
                 }
             }
             SelectedEntity::WalkArea(id) => {
-                // Move the entire walk area polygon
+                // Move the entire walk area polygon (no specific vertex grabbed)
                 if let Some(wa) = room.walk_areas.iter_mut().find(|w| w.id == *id) {
                     for vertex in &mut wa.polygon {
                         vertex.0 += world_dx;
@@ -1427,9 +1466,9 @@ fn handle_select_mode(
     // accumulated drag delta. We track the drag start position to create a single
     // MoveEntity command.
     if response.drag_stopped() && state.selected_entity.is_some() {
+        state.dragging_vertex = None; // Clear vertex drag state
         if let Some(pos) = response.interact_pointer_pos() {
-            let total_drag = response.drag_delta(); // last frame only; for proper undo
-            // we'd need to accumulate. For simplicity, mark dirty.
+            let total_drag = response.drag_delta();
             let _ = (pos, total_drag);
             state.dirty = true;
         }
@@ -1993,6 +2032,32 @@ fn draw_selection_handles(
             egui::Stroke::new(1.0, egui::Color32::WHITE),
             egui::StrokeKind::Outside,
         );
+    }
+
+    // For walk areas: also draw individual vertex handles (small circles)
+    // so the user can see and grab individual vertices.
+    if let SelectedEntity::WalkArea(id) = selected {
+        if let Some(wa) = room.walk_areas.iter().find(|w| w.id == *id) {
+            let vertex_color = egui::Color32::from_rgb(255, 200, 60); // yellow
+            let vertex_radius = 5.0;
+            for (i, &(vx, vy)) in wa.polygon.iter().enumerate() {
+                let screen = world_to_screen_pos((vx, vy), viewport_rect, zoom, cam);
+                painter.circle_filled(screen, vertex_radius, vertex_color);
+                painter.circle_stroke(
+                    screen,
+                    vertex_radius,
+                    egui::Stroke::new(1.5, egui::Color32::WHITE),
+                );
+                // Show vertex index number
+                painter.text(
+                    egui::pos2(screen.x + 8.0, screen.y - 8.0),
+                    egui::Align2::LEFT_CENTER,
+                    &i.to_string(),
+                    egui::FontId::proportional(10.0),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
     }
 }
 

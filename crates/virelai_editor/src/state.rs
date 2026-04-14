@@ -74,6 +74,8 @@ pub struct EditorState {
     pub mode: EditMode,
     pub drawing_rect: Option<(Vector2, Vector2)>,
     pub drawing_polygon: Vec<(f32, f32)>,
+    /// When dragging a single walk area vertex: (walk_area_id, vertex_index)
+    pub dragging_vertex: Option<(String, usize)>,
 
     // Viewport
     pub camera_offset: Vector2,
@@ -170,6 +172,7 @@ impl Default for EditorState {
             hover_entity: None,
             mode: EditMode::Select,
             drawing_rect: None,
+            dragging_vertex: None,
             drawing_polygon: Vec::new(),
             camera_offset: Vector2::ZERO,
             zoom_level: 1.0,

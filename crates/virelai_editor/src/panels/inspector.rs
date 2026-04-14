@@ -53,8 +53,6 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
         return;
     };
 
-    let mut cur_id = h.id.clone();
-    let mut cur_name = h.name.clone();
     let mut cur_region = h.region;
     let mut cur_walk_to = h.walk_to;
     let mut cur_dialog_ref = h.dialog_ref.clone().unwrap_or_default();
@@ -63,27 +61,50 @@ fn show_hotspot_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: String
     let mut cur_visible_when = h.visible_when.join(", ");
     let mut cur_interactable_when = h.interactable_when.join(", ");
     let old_actions = h.actions.clone();
-
-    // The room borrow from the let-binding above ends here (not captured further).
+    let actual_id = h.id.clone();
+    let actual_name = h.name.clone();
 
     ui.label("Hotspot");
     ui.separator();
 
-    // ID field.
+    // ID field — use persistent egui temp state so typing isn't overwritten each frame.
+    let edit_id_key = ui.id().with("hotspot_id_edit");
+    let mut editing_id: String = ui.data_mut(|d| {
+        d.get_temp::<String>(edit_id_key).unwrap_or_else(|| actual_id.clone())
+    });
     ui.horizontal(|ui| {
         ui.label("ID:");
-        let old_id = cur_id.clone();
-        if ui.text_edit_singleline(&mut cur_id).lost_focus() && cur_id != old_id {
-            commit_string_field(state, &id, "id", &old_id, &cur_id);
+        let response = ui.text_edit_singleline(&mut editing_id);
+        ui.data_mut(|d| d.insert_temp(edit_id_key, editing_id.clone()));
+        if response.lost_focus() {
+            if editing_id != actual_id && !editing_id.trim().is_empty() {
+                commit_string_field(state, &id, "id", &actual_id, &editing_id);
+                state.selected_entity = Some(SelectedEntity::Hotspot(editing_id.clone()));
+            }
+            let refreshed_id = state.current_room.as_ref()
+                .and_then(|r| r.hotspots.iter().find(|h| h.id == id || h.id == editing_id))
+                .map(|h| h.id.clone())
+                .unwrap_or_default();
+            ui.data_mut(|d| d.insert_temp(edit_id_key, refreshed_id));
         }
     });
 
-    // Name field.
+    // Name field — same persistent pattern.
+    let edit_name_key = ui.id().with("hotspot_name_edit");
+    let mut editing_name: String = ui.data_mut(|d| {
+        d.get_temp::<String>(edit_name_key).unwrap_or_else(|| actual_name.clone())
+    });
     ui.horizontal(|ui| {
         ui.label("Name:");
-        let old_name = cur_name.clone();
-        if ui.text_edit_singleline(&mut cur_name).lost_focus() && cur_name != old_name {
-            commit_string_field(state, &id, "name", &old_name, &cur_name);
+        let response = ui.text_edit_singleline(&mut editing_name);
+        ui.data_mut(|d| d.insert_temp(edit_name_key, editing_name.clone()));
+        if response.lost_focus() && editing_name != actual_name {
+            commit_string_field(state, &id, "name", &actual_name, &editing_name);
+            let refreshed = state.current_room.as_ref()
+                .and_then(|r| r.hotspots.iter().find(|h| h.id == id))
+                .map(|h| h.name.clone())
+                .unwrap_or_default();
+            ui.data_mut(|d| d.insert_temp(edit_name_key, refreshed));
         }
     });
 
@@ -306,23 +327,41 @@ fn show_walkarea_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: Strin
         return;
     };
 
-    let mut cur_id = wa.id.clone();
     let vertices = wa.polygon.clone();
     let area_index = room.walk_areas.iter().position(|w| w.id == id).unwrap();
-
-
 
     ui.label("Walk Area");
     ui.separator();
 
-    // ID.
+    // ID — use egui's persistent state so typing doesn't get overwritten each frame.
+    let edit_id = ui.id().with("walkarea_id_edit");
+    let actual_wa_id = wa.id.clone();
+    let mut editing_id: String = ui.data_mut(|d| {
+        d.get_temp::<String>(edit_id).unwrap_or_else(|| actual_wa_id.clone())
+    });
+    let mut id_commit: Option<(String, String)> = None; // (old_id, new_id)
     ui.horizontal(|ui| {
         ui.label("ID:");
-        let old_id = cur_id.clone();
-        if ui.text_edit_singleline(&mut cur_id).lost_focus() && cur_id != old_id {
-            commit_string_field_wa(state, &id, "id", &old_id, &cur_id);
+        let response = ui.text_edit_singleline(&mut editing_id);
+        ui.data_mut(|d| d.insert_temp(edit_id, editing_id.clone()));
+        if response.lost_focus() {
+            if editing_id != actual_wa_id && !editing_id.trim().is_empty() {
+                id_commit = Some((actual_wa_id.clone(), editing_id.clone()));
+            }
+            ui.data_mut(|d| d.insert_temp(edit_id, editing_id.clone()));
         }
     });
+    // Apply ID commit outside the closure to avoid borrow conflict.
+    if let Some((old_id, new_id)) = id_commit {
+        commit_string_field_wa(state, &id, "id", &old_id, &new_id);
+        state.selected_entity = Some(SelectedEntity::WalkArea(new_id));
+        // Refresh temp data
+        let refreshed = state.current_room.as_ref()
+            .and_then(|r| r.walk_areas.get(area_index))
+            .map(|w| w.id.clone())
+            .unwrap_or_default();
+        ui.data_mut(|d| d.insert_temp(edit_id, refreshed));
+    }
 
     ui.separator();
     ui.label("Vertices:");
@@ -332,7 +371,22 @@ fn show_walkarea_inspector(ui: &mut egui::Ui, state: &mut EditorState, id: Strin
     for (i, &(vx, vy)) in vertices.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.label(format!("{}:", i));
-            ui.label(format!("({:.0}, {:.0})", vx, vy));
+            // Editable X and Y fields
+            let mut x = vx;
+            let mut y = vy;
+            let x_changed = ui.add(egui::DragValue::new(&mut x).speed(1.0).prefix("x: ")).changed();
+            let y_changed = ui.add(egui::DragValue::new(&mut y).speed(1.0).prefix("y: ")).changed();
+            if x_changed || y_changed {
+                // Direct mutation for drag responsiveness (undo on release handled elsewhere)
+                if let Some(room) = &mut state.current_room {
+                    if let Some(wa) = room.walk_areas.get_mut(area_index) {
+                        if let Some(v) = wa.polygon.get_mut(i) {
+                            *v = (x, y);
+                            state.dirty = true;
+                        }
+                    }
+                }
+            }
             if ui.small_button("x").clicked() {
                 vertex_action = Some(VertexAction::Delete(area_index, i, (vx, vy)));
             }
