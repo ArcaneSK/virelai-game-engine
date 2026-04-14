@@ -386,6 +386,7 @@ struct App {
     bg_tex: usize,
     sprite_tex: usize,
     ui_tex: usize, // 1x1 white pixel for UI backgrounds
+    dialog_bg_tex: usize, // 1x1 dark pixel for dialog/text box backgrounds
 
     // Options menu
     options_tab: usize,        // 0 = Display, 1 = Audio, 2 = Custom
@@ -572,6 +573,7 @@ impl App {
             bg_tex: 0,
             sprite_tex: 0,
             ui_tex: 0,
+            dialog_bg_tex: 0,
             options_tab: 0,
             menu_overlay_tex: 0,
             menu_panel_tex: 0,
@@ -774,6 +776,11 @@ impl App {
             self.ui_tex = renderer
                 .create_texture_rgba(&white, 1, 1)
                 .expect("Failed to re-create UI texture");
+            // Re-create dark background for dialog text boxes
+            let dark_bg = make_solid_texture(1, 1, 25, 25, 38, 230);
+            self.dialog_bg_tex = renderer
+                .create_texture_rgba(&dark_bg, 1, 1)
+                .expect("Failed to re-create dialog bg texture");
         }
 
         // Re-create bitmap font (texture was cleared)
@@ -2157,6 +2164,14 @@ impl ApplicationHandler for App {
                 .expect("Failed to create UI texture");
         }
 
+        // Create dark background texture for dialog/text boxes
+        let dark_bg = make_solid_texture(1, 1, 25, 25, 38, 230);
+        if let Some(renderer) = &mut self.renderer {
+            self.dialog_bg_tex = renderer
+                .create_texture_rgba(&dark_bg, 1, 1)
+                .expect("Failed to create dialog bg texture");
+        }
+
         // Create bitmap font
         // TODO: Support custom font atlas via BitmapFont::from_atlas() when available.
         // For now, always use the built-in pixel font.
@@ -3413,7 +3428,7 @@ impl ApplicationHandler for App {
                     // Active text box (dialog or action text)
                     if let Some(tb) = &self.active_text_box {
                         if let Some(font) = &self.bitmap_font {
-                            tb.render(renderer, font, self.ui_tex, 980.0);
+                            tb.render(renderer, font, self.dialog_bg_tex, 980.0);
                         }
                     }
 
