@@ -385,8 +385,10 @@ struct App {
     // Texture indices (set after renderer init)
     bg_tex: usize,
     sprite_tex: usize,
-    ui_tex: usize, // 1x1 white pixel for UI backgrounds
-    dialog_bg_tex: usize, // 1x1 dark pixel for dialog/text box backgrounds
+    ui_tex: usize,         // 1x1 white pixel (kept for misc uses)
+    dialog_bg_tex: usize,  // 1x1 dark pixel for dialog/text box backgrounds
+    ui_bar_tex: usize,     // 1x1 dark pixel for verb bar / UI panel backgrounds
+    ui_highlight_tex: usize, // 1x1 lighter pixel for active button highlights
 
     // Options menu
     options_tab: usize,        // 0 = Display, 1 = Audio, 2 = Custom
@@ -574,6 +576,8 @@ impl App {
             sprite_tex: 0,
             ui_tex: 0,
             dialog_bg_tex: 0,
+            ui_bar_tex: 0,
+            ui_highlight_tex: 0,
             options_tab: 0,
             menu_overlay_tex: 0,
             menu_panel_tex: 0,
@@ -776,11 +780,19 @@ impl App {
             self.ui_tex = renderer
                 .create_texture_rgba(&white, 1, 1)
                 .expect("Failed to re-create UI texture");
-            // Re-create dark background for dialog text boxes
+            // Re-create dark background textures for UI
             let dark_bg = make_solid_texture(1, 1, 25, 25, 38, 230);
             self.dialog_bg_tex = renderer
                 .create_texture_rgba(&dark_bg, 1, 1)
                 .expect("Failed to re-create dialog bg texture");
+            let bar_bg = make_solid_texture(1, 1, 40, 35, 50, 220);
+            self.ui_bar_tex = renderer
+                .create_texture_rgba(&bar_bg, 1, 1)
+                .expect("Failed to re-create UI bar texture");
+            let highlight = make_solid_texture(1, 1, 80, 70, 100, 200);
+            self.ui_highlight_tex = renderer
+                .create_texture_rgba(&highlight, 1, 1)
+                .expect("Failed to re-create UI highlight texture");
         }
 
         // Re-create bitmap font (texture was cleared)
@@ -1686,7 +1698,8 @@ fn draw_verb_bar(
     renderer: &mut Renderer,
     font: &BitmapFont,
     verb_state: &VerbState,
-    ui_tex: usize,
+    bar_tex: usize,
+    highlight_tex: usize,
 ) {
     let verbs = [
         (Verb::Look, "Look"),
@@ -1695,9 +1708,9 @@ fn draw_verb_bar(
         (Verb::TalkTo, "Talk"),
     ];
 
-    // Bar background
+    // Bar background (dark)
     renderer.draw(DrawCommand {
-        texture_index: ui_tex,
+        texture_index: bar_tex,
         src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         position: Vector2::new(0.0, VERB_BAR_Y),
         size: Vector2::new(1280.0, VERB_BAR_HEIGHT),
@@ -1709,10 +1722,10 @@ fn draw_verb_bar(
         let bx = i as f32 * VERB_BTN_WIDTH;
         let is_active = verb_state.active_verb == *verb;
 
-        // Button highlight
+        // Button highlight (lighter)
         if is_active {
             renderer.draw(DrawCommand {
-                texture_index: ui_tex,
+                texture_index: highlight_tex,
                 src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
                 position: Vector2::new(bx + 2.0, VERB_BAR_Y + 2.0),
                 size: Vector2::new(VERB_BTN_WIDTH - 4.0, VERB_BAR_HEIGHT - 4.0),
@@ -1750,14 +1763,14 @@ fn draw_verb_coin(
     renderer: &mut Renderer,
     font: &BitmapFont,
     verb_state: &VerbState,
-    ui_tex: usize,
+    bar_tex: usize,
 ) {
     let cx = verb_state.coin_position.x;
     let cy = verb_state.coin_position.y;
 
     // Background circle (approximated with a square)
     renderer.draw(DrawCommand {
-        texture_index: ui_tex,
+        texture_index: bar_tex,
         src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         position: Vector2::new(cx - VERB_COIN_RADIUS, cy - VERB_COIN_RADIUS),
         size: Vector2::new(VERB_COIN_RADIUS * 2.0, VERB_COIN_RADIUS * 2.0),
@@ -1812,11 +1825,12 @@ fn draw_inventory_panel(
     inventory: &Inventory,
     item_registry: &ItemRegistry,
     inv_selected_slot: Option<usize>,
-    ui_tex: usize,
+    bar_tex: usize,
+    highlight_tex: usize,
 ) {
     // Panel background
     renderer.draw(DrawCommand {
-        texture_index: ui_tex,
+        texture_index: bar_tex,
         src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         position: Vector2::new(INV_PANEL_X, INV_PANEL_Y),
         size: Vector2::new(INV_PANEL_W, INV_PANEL_H),
@@ -1847,9 +1861,9 @@ fn draw_inventory_panel(
 
         let is_selected = inv_selected_slot == Some(i);
 
-        // Slot background (brighter if selected)
+        // Slot background (highlighted if selected)
         renderer.draw(DrawCommand {
-            texture_index: ui_tex,
+            texture_index: if is_selected { highlight_tex } else { bar_tex },
             src_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
             position: Vector2::new(sx, sy),
             size: Vector2::new(INV_SLOT_SIZE, INV_SLOT_SIZE),
@@ -2164,12 +2178,20 @@ impl ApplicationHandler for App {
                 .expect("Failed to create UI texture");
         }
 
-        // Create dark background texture for dialog/text boxes
-        let dark_bg = make_solid_texture(1, 1, 25, 25, 38, 230);
+        // Create dark background textures for UI
         if let Some(renderer) = &mut self.renderer {
+            let dark_bg = make_solid_texture(1, 1, 25, 25, 38, 230);
             self.dialog_bg_tex = renderer
                 .create_texture_rgba(&dark_bg, 1, 1)
                 .expect("Failed to create dialog bg texture");
+            let bar_bg = make_solid_texture(1, 1, 40, 35, 50, 220);
+            self.ui_bar_tex = renderer
+                .create_texture_rgba(&bar_bg, 1, 1)
+                .expect("Failed to create UI bar texture");
+            let highlight = make_solid_texture(1, 1, 80, 70, 100, 200);
+            self.ui_highlight_tex = renderer
+                .create_texture_rgba(&highlight, 1, 1)
+                .expect("Failed to create UI highlight texture");
         }
 
         // Create bitmap font
@@ -3401,13 +3423,13 @@ impl ApplicationHandler for App {
 
                     // Verb bar
                     if let Some(font) = &self.bitmap_font {
-                        draw_verb_bar(renderer, font, &self.verb_state, self.ui_tex);
+                        draw_verb_bar(renderer, font, &self.verb_state, self.ui_bar_tex, self.ui_highlight_tex);
                     }
 
                     // Verb coin
                     if self.mode == InteractionMode::VerbCoin {
                         if let Some(font) = &self.bitmap_font {
-                            draw_verb_coin(renderer, font, &self.verb_state, self.ui_tex);
+                            draw_verb_coin(renderer, font, &self.verb_state, self.ui_bar_tex);
                         }
                     }
 
@@ -3420,7 +3442,8 @@ impl ApplicationHandler for App {
                                 &self.inventory,
                                 &self.item_registry,
                                 self.inv_selected_slot,
-                                self.ui_tex,
+                                self.ui_bar_tex,
+                                self.ui_highlight_tex,
                             );
                         }
                     }
